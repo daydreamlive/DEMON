@@ -793,6 +793,16 @@ class PipelineRunner:
                     backend.has_renderable_state()
                     and wall_since_pause_s >= buf_dur_s
                 ):
+                    # Rendered is not delivered: a transport may have
+                    # shed windowed slices of this lap, and nothing
+                    # renders them again while paused. On the way in,
+                    # the loop goes out once as one whole-buffer slice,
+                    # which is never shed and is delta-coded against
+                    # what the client was sent, so only what it is
+                    # missing carries bytes.
+                    if self.vae_window > 0 and refines_audio:
+                        current = self.audio_eng.current
+                        self.on_audio_ready(current.copy(), 0, current.shape[0])
                     self._vae_paused = True
                     logger.info("pipeline_paused stage=vae reason=buffer_full")
                     time.sleep(0.05)
