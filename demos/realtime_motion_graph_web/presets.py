@@ -22,7 +22,8 @@ The table::
      "presets": {"<name>": {
          "config":   {...a session config...},
          "values":   {"seconds": {"field": "<config key>", "min": 1, "max": 120}},
-         "intake":   {"tool": "<tool>", "path": "/in"} | null,
+         "words":    {"<name>": {"max": 120}},
+         "intake":  {"tool": "<tool>", "path": "/in"} | null,
          "refresh":  false,
          "versions": [{"id": "1", "knobs": {...}, "seed": 1}],
          "params":   {"amount": {"knob": "<knob>", "min": 0, "max": 1, "default": 0.5}},
@@ -30,6 +31,11 @@ The table::
 
 ``sealed``: a session config without a preset is refused, and every
 plain HTTP route answers 404 (only the socket and ``/tools/`` remain).
+``words``: text slots a client fills with ``"words": {"<name>": "..."}``
+in the session frame, each at most ``max`` characters once cleaned (line
+breaks and control characters become spaces, braces are dropped), put
+into the prompt as ``{<name>}`` after the values; a slot not given is
+empty.
 ``tool_routes`` lists, per tool, the ``METHOD /path`` globs a session may
 call through the tool proxy; a route not listed does not exist.
 
@@ -70,6 +76,10 @@ _ERROR_CODES = {
 _NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _ROUTE_RE = re.compile(r"(GET|POST|PUT|DELETE) (/\S*)")
 _METHODS = ("GET", "POST", "PUT", "DELETE")
+#: The longest a word slot's ``max`` may be.
+MAX_WORD_CHARS = 400
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+_SPACES_RE = re.compile(r" {2,}")
 #: How long a ``swap_source`` waits for its binary frame.
 SWAP_FRAME_TIMEOUT_S = 30.0
 
@@ -97,6 +107,7 @@ class Preset:
     versions: tuple
     params: dict
     tools: tuple
+    words: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -143,7 +154,7 @@ def _tool_list(v, where: str, routes: Mapping) -> tuple:
 
 def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
     where = f"presets.{name}"
-    _keys(raw, ("config", "values", "intake", "refresh", "versions",
+    _keys(raw, ("config", "values", "words", "intake", "refresh", "versions",
                 "params", "tools"), where)
     config = raw.get("config")
     if not isinstance(config, dict):
@@ -170,6 +181,18 @@ def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
             _num(spec["default"]) and spec["min"] <= spec["default"] <= spec["max"]
         ):
             raise TableError(f"{vw}.default is outside min..max")
+    words = raw.get("words") or {}
+    _keys(words, words.keys(), f"{where}.words")
+    for wname, spec in words.items():
+        ww = f"{where}.words.{wname}"
+        if not _NAME_RE.fullmatch(wname):
+            raise TableError(f"{ww}: bad name")
+        if wname in values:
+            raise TableError(f"{ww}: also a value")
+        _keys(spec, ("max",), ww)
+        mx = spec.get("max")
+        if not isinstance(mx, int) or isinstance(mx, bool) or not 1 <= mx <= MAX_WORD_CHARS:
+            raise TableError(f"{ww}.max must be an integer 1..{MAX_WORD_CHARS}")
     tools = _tool_list(raw.get("tools") or [], f"{where}.tools", routes)
     intake = raw.get("intake")
     if intake is not None:
@@ -219,6 +242,7 @@ def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
              "seed": int(v.get("seed", 0))} for v in versions
         ),
         params=dict(params), tools=tools,
+        words={w: {"max": s["max"]} for w, s in words.items()},
     )
 
 
@@ -366,9 +390,42 @@ def expand(table: Table, msg: Any) -> tuple[Preset, dict]:
         config[spec["field"]] = float(v)
         if isinstance(prompt, str):
             prompt = prompt.replace("{" + name + "}", str(int(round(v))))
+    said = _words(preset, msg.get("words"))
+    if isinstance(prompt, str) and said:
+        # One pass after the values: a substituted word is never scanned again.
+        prompt = re.sub(
+            r"\{(" + "|".join(re.escape(w) for w in said) + r")\}",
+            lambda m: said[m.group(1)], prompt,
+        )
     if isinstance(prompt, str):
         config["prompt"] = prompt
     return preset, config
+
+
+def _clean(text: str) -> str:
+    text = _CONTROL_RE.sub(" ", text.replace("{", "").replace("}", ""))
+    return _SPACES_RE.sub(" ", text).strip()
+
+
+def _words(preset: Preset, given: Any) -> dict:
+    """The preset's word slots filled from ``given``, each cleaned; a slot
+    not given is the empty string."""
+    given = {} if given is None else given
+    if not isinstance(given, dict):
+        raise Refused("bad_request", "words must be an object")
+    unknown = sorted(set(given) - set(preset.words))
+    if unknown:
+        raise Refused("bad_request", f"unknown words {unknown}")
+    out = {}
+    for name, spec in preset.words.items():
+        v = given.get(name, "")
+        if not isinstance(v, str):
+            raise Refused("bad_request", f"word {name!r} is not a string")
+        v = _clean(v)
+        if len(v) > spec["max"]:
+            raise Refused("bad_request", f"word {name!r} is {len(v)} chars, above {spec['max']}")
+        out[name] = v
+    return out
 
 
 def plan(preset: Preset) -> dict:

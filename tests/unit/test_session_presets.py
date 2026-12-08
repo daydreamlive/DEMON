@@ -395,6 +395,99 @@ def test_expand_refusals(table, msg, code):
     assert e.value.code == code
 
 
+# ---- word slots ----
+
+
+def _worded(**words):
+    raw = json.loads(json.dumps(TABLE_RAW))
+    p = raw["presets"]["q9x"]
+    p["config"]["prompt"] = "Zebra {color} lantern, {mood}. Length: {seconds} seconds"
+    p["words"] = words or {"color": {"max": 12}, "mood": {"max": 30}}
+    return raw
+
+
+def _words_table():
+    return presets.parse_table(_worded(), proxies=["kiwi", "plum"])
+
+
+def _expand_words(words):
+    return presets.expand(_words_table(), {"preset": "q9x", "values": {"seconds": 7},
+                                           "words": words})[1]["prompt"]
+
+
+def test_words_parse():
+    p = _words_table().presets["q9x"]
+    assert p.words == {"color": {"max": 12}, "mood": {"max": 30}}
+
+
+@pytest.mark.parametrize("words", [
+    {"bad name": {"max": 5}},
+    {"seconds": {"max": 5}},              # clashes with a value
+    {"color": {"max": 0}},
+    {"color": {"max": 401}},
+    {"color": {"max": 1.5}},
+    {"color": {"max": True}},
+    {"color": {"max": "5"}},
+    {"color": {}},
+    {"color": {"max": 5, "min": 1}},
+    {"color": 5},
+])
+def test_bad_words_fail(words):
+    with pytest.raises(presets.TableError):
+        presets.parse_table(_worded(**words), proxies=["kiwi", "plum"])
+
+
+def test_words_fill_the_prompt_after_the_values_in_one_pass():
+    # Braces never survive cleaning, so a word cannot name another slot or a value.
+    assert _expand_words({"color": "teal", "mood": "calm"}) == (
+        "Zebra teal lantern, calm. Length: 7 seconds")
+    assert _expand_words({"color": "{mood}", "mood": "{seconds}"}) == (
+        "Zebra mood lantern, seconds. Length: 7 seconds")
+
+
+def test_words_are_cleaned():
+    assert _expand_words({"color": " pale\n\r\tteal\x00 ", "mood": "a  {b}  c d"}) == (
+        "Zebra pale teal lantern, a b c d. Length: 7 seconds")
+
+
+def test_word_length_counts_after_cleaning():
+    assert _expand_words({"color": "abcdef\n\n\n\nghijk"}) == (
+        "Zebra abcdef ghijk lantern, . Length: 7 seconds")
+    with pytest.raises(presets.Refused) as e:
+        _expand_words({"color": "abcdefghijklm"})
+    assert e.value.code == "bad_request"
+
+
+def test_a_missing_word_is_empty():
+    assert _expand_words({"mood": "calm"}) == "Zebra  lantern, calm. Length: 7 seconds"
+    assert _expand_words(None) == "Zebra  lantern, . Length: 7 seconds"
+
+
+@pytest.mark.parametrize("words", [
+    {"other": "x"},
+    {"color": 5},
+    {"color": None},
+    ["teal"],
+    "teal",
+])
+def test_word_refusals(words):
+    with pytest.raises(presets.Refused) as e:
+        _expand_words(words)
+    assert e.value.code == "bad_request"
+
+
+def test_a_table_without_words_is_unchanged(table):
+    preset = table.presets["q9x"]
+    assert preset.words == {}
+    msg = {"preset": "q9x", "values": {"seconds": 7.4}}
+    assert presets.expand(table, msg)[1]["prompt"] == "Zebra lantern. Length: 7 seconds"
+    assert presets.expand(table, {**msg, "words": {}})[1]["prompt"] == (
+        "Zebra lantern. Length: 7 seconds")
+    with pytest.raises(presets.Refused) as e:
+        presets.expand(table, {**msg, "words": {"color": "teal"}})
+    assert e.value.code == "bad_request"
+
+
 def test_sealed_refuses_a_config_without_a_preset(table, run_session):
     for config in ({"prompt": "x", "text_only": True, "telemetry_version": 1},
                    {"preset": "nope"},
