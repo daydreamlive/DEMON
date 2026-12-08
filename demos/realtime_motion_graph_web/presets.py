@@ -23,7 +23,7 @@ The table::
          "config":   {...a session config...},
          "values":   {"seconds": {"field": "<config key>", "min": 1, "max": 120}},
          "words":    {"<name>": {"max": 120}},
-         "intake":  {"tool": "<tool>", "path": "/in"} | null,
+         "intake":   {"tool": "<tool>", "path": "/in"} | null,
          "refresh":  false,
          "versions": [{"id": "1", "knobs": {...}, "seed": 1}],
          "params":   {"amount": {"knob": "<knob>", "min": 0, "max": 1, "default": 0.5}},
@@ -78,7 +78,7 @@ _ROUTE_RE = re.compile(r"(GET|POST|PUT|DELETE) (/\S*)")
 _METHODS = ("GET", "POST", "PUT", "DELETE")
 #: The longest a word slot's ``max`` may be.
 MAX_WORD_CHARS = 400
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _SPACES_RE = re.compile(r" {2,}")
 #: How long a ``swap_source`` waits for its binary frame.
 SWAP_FRAME_TIMEOUT_S = 30.0
@@ -182,7 +182,8 @@ def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
         ):
             raise TableError(f"{vw}.default is outside min..max")
     words = raw.get("words") or {}
-    _keys(words, words.keys(), f"{where}.words")
+    if not isinstance(words, dict):
+        raise TableError(f"{where}.words must be an object")
     for wname, spec in words.items():
         ww = f"{where}.words.{wname}"
         if not _NAME_RE.fullmatch(wname):
