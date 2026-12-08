@@ -785,3 +785,155 @@ def test_proxy_own_errors_are_fixed_sentences(proxy):
     status, out = proxy("POST", "/tools/plum/in", "p-sid", b"{}")
     assert status == 503
     _fixed(out, "unavailable")
+
+
+# ---- a value without a field, and a client's own source ----
+
+
+def _uploading(max_mb=1, **patch):
+    raw = json.loads(json.dumps(TABLE_RAW))
+    p = raw["presets"]["q9x"]
+    p["upload"] = {"max_mb": max_mb}
+    p["config"]["prompt"] = "Zebra lantern at {pace}. Length: {seconds} seconds"
+    p["values"]["pace"] = {"min": 40, "max": 200}
+    p.update(patch)
+    return raw
+
+
+def _upload_table(**kw):
+    return presets.parse_table(_uploading(**kw), proxies=["kiwi", "plum"])
+
+
+def _pcm_frame(samples):
+    """A ``swap_source`` frame as a client sends it: ``<II`` (channels,
+    samples), then interleaved float32 stereo."""
+    pcm = np.asarray(samples, dtype=np.float32).reshape(-1, 2)
+    return struct.pack("<II", 2, pcm.shape[0]) + pcm.tobytes()
+
+
+def test_a_value_without_a_field_fills_the_prompt_and_writes_no_config():
+    t = _upload_table()
+    assert t.presets["q9x"].values["pace"] == {"min": 40, "max": 200}
+    before = presets.expand(presets.parse_table(json.loads(json.dumps(TABLE_RAW)),
+                                                proxies=["kiwi", "plum"]),
+                            {"preset": "q9x", "values": {"seconds": 7}})[1]
+    _, config = presets.expand(t, {"preset": "q9x", "values": {"seconds": 7, "pace": 104}})
+    assert config["prompt"] == "Zebra lantern at 104. Length: 7 seconds"
+    assert set(config) == set(before)
+    for v, code in ((201, "too_long"), (39, "bad_request"), ("104", "bad_request")):
+        with pytest.raises(presets.Refused) as e:
+            presets.expand(t, {"preset": "q9x", "values": {"seconds": 7, "pace": v}})
+        assert e.value.code == code
+    with pytest.raises(presets.Refused):
+        presets.expand(t, {"preset": "q9x", "values": {"seconds": 7}})  # no default
+
+
+@pytest.mark.parametrize("raw", [
+    _uploading(values={"pace": {"field": "", "min": 1, "max": 2}}),
+    _uploading(values={"pace": {"field": 5, "min": 1, "max": 2}}),
+    _uploading(max_mb=0),
+    _uploading(max_mb=257),
+    _uploading(max_mb=1.5),
+    _uploading(max_mb=True),
+    _uploading(max_mb="8"),
+    _uploading(upload={}),
+    _uploading(upload={"max_mb": 8, "min_mb": 1}),
+    _uploading(upload=8),
+])
+def test_bad_value_fields_and_uploads_fail(raw):
+    with pytest.raises(presets.TableError):
+        presets.parse_table(raw, proxies=["kiwi", "plum"])
+
+
+def test_plan_says_upload_only_for_an_upload_preset(table):
+    assert "upload" not in presets.plan(table.presets["q9x"])
+    assert table.presets["q9x"].upload is None
+    p = _upload_table(max_mb=64).presets["q9x"]
+    assert p.upload == {"max_mb": 64}
+    assert presets.plan(p)["upload"] is True
+
+
+def test_an_upload_frame_reaches_the_session_byte_for_byte():
+    p = _upload_table().presets["q9x"]
+    frame = _pcm_frame(np.linspace(-1, 1, 2 * 4800))
+    inner = FakeWs([json.dumps({"type": "swap_source", "use_server_source": True,
+                                "fixture_name": "x", "pcm": {"encoding": "s16le"},
+                                "latent": {"n": 1}}),
+                    frame])
+    sock = presets.PresetSocket(inner, p)
+    assert json.loads(sock.recv()) == {"type": "swap_source"}
+    got = sock.recv(timeout=5)
+    assert got == frame and isinstance(got, bytes)
+    assert inner.sent == []
+
+
+def test_an_upload_at_the_limit_passes_and_above_is_too_long():
+    p = _upload_table(max_mb=1).presets["q9x"]
+    limit = 1024 * 1024
+    at = struct.pack("<II", 2, (limit - 8) // 8) + b"\0" * (limit - 8)
+    over = at + b"\0" * 8
+    inner = FakeWs([json.dumps({"type": "swap_source"}), over,
+                    json.dumps({"type": "swap_source"}), "not a frame",
+                    json.dumps({"type": "swap_source"}), at])
+    sock = presets.PresetSocket(inner, p)
+    assert json.loads(sock.recv()) == {"type": "swap_source"}
+    assert sock.recv() == at
+    sent = inner.json_sent()
+    assert [(f["type"], f["code"]) for f in sent] == [("swap_failed", "too_long"),
+                                                      ("swap_failed", "bad_request")]
+    for f in sent:
+        assert set(f) == {"type", "code", "message", "ref"}
+        assert f["message"] == presets.SENTENCES[f["code"]]
+    assert "MiB" not in json.dumps(sent)
+
+
+def test_an_upload_preset_still_takes_the_empty_frame():
+    p = _upload_table().presets["q9x"]
+    inner = FakeWs([json.dumps({"type": "swap_source"}), EMPTY_FRAME])
+    sock = presets.PresetSocket(inner, p)
+    assert json.loads(sock.recv()) == {"type": "swap_source"}
+    assert sock.recv() == EMPTY_FRAME
+
+
+def test_without_upload_a_real_frame_is_still_refused(table):
+    inner = FakeWs([json.dumps({"type": "swap_source"}), _pcm_frame([0.5, 0.5]),
+                    json.dumps({"type": "swap_source"}), EMPTY_FRAME])
+    sock = presets.PresetSocket(inner, table.presets["q9x"])
+    assert json.loads(sock.recv()) == {"type": "swap_source"}
+    assert sock.recv() == EMPTY_FRAME
+    assert [(f["type"], f["code"]) for f in inner.json_sent()] == [
+        ("swap_failed", "bad_request")]
+
+
+class _HearingStreaming(FakeStreaming):
+    """Keeps the waveform each swap hands the session."""
+
+    def __init__(self):
+        super().__init__()
+        self.heard = []
+
+    def swap_source(self, audio, **kw):
+        self.heard.append(np.asarray(audio.waveform))
+        super().swap_source(audio, **kw)
+
+
+def test_an_uploaded_source_reaches_the_session_end_to_end(run_session):
+    t = _upload_table(max_mb=1)
+    presets.configure(t)
+    try:
+        samples = np.linspace(-1, 1, 2 * 4800, dtype=np.float32)
+        streaming = _HearingStreaming()
+        ws, streaming, created = run_session([
+            json.dumps({"telemetry_version": 1, "preset": "q9x",
+                        "values": {"seconds": 2, "pace": 104}}),
+            json.dumps({"type": "swap_source"}), _pcm_frame(samples),
+        ], streaming)
+    finally:
+        presets.configure(None)
+    assert created[0]["config"].prompt == "Zebra lantern at 104. Length: 2 seconds"
+    sent = ws.json_sent()
+    assert sent[0]["plan"]["upload"] is True
+    assert [f["type"] for f in sent[1:]] == ["swap_ready"]
+    [wf] = streaming.heard
+    assert wf.shape == (2, 4800)
+    np.testing.assert_array_equal(wf.T.reshape(-1), samples)

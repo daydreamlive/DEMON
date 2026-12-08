@@ -22,6 +22,7 @@ The table::
      "presets": {"<name>": {
          "config":   {...a session config...},
          "values":   {"seconds": {"field": "<config key>", "min": 1, "max": 120}},
+         "upload":   {"max_mb": 64},
          "words":    {"<name>": {"max": 120}},
          "intake":   {"tool": "<tool>", "path": "/in"} | null,
          "refresh":  false,
@@ -36,6 +37,12 @@ in the session frame, each at most ``max`` characters once cleaned (line
 breaks and control characters become spaces, braces are dropped), put
 into the prompt as ``{<name>}`` after the values; a slot not given is
 empty.
+``values``: a value's ``field`` is optional; without it the number is
+checked and put into the prompt, and no config key is written.
+``upload``: the client may send its own source, ``swap_source`` followed
+by one binary frame of at most ``max_mb`` MiB, passed to the session as it
+is; the plan then says ``"upload": true``. Without it a ``swap_source``
+must carry the empty frame (the session re-encodes the source it holds).
 ``tool_routes`` lists, per tool, the ``METHOD /path`` globs a session may
 call through the tool proxy; a route not listed does not exist.
 
@@ -82,6 +89,11 @@ _CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _SPACES_RE = re.compile(r" {2,}")
 #: How long a ``swap_source`` waits for its binary frame.
 SWAP_FRAME_TIMEOUT_S = 30.0
+#: How long a ``swap_source`` of an ``upload`` preset waits for its frame
+#: (the session's own default wait for a binary payload).
+UPLOAD_FRAME_TIMEOUT_S = 120.0
+#: The largest ``upload.max_mb`` a table may set.
+MAX_UPLOAD_MB = 256
 
 
 class TableError(ValueError):
@@ -108,6 +120,7 @@ class Preset:
     params: dict
     tools: tuple
     words: dict = field(default_factory=dict)
+    upload: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -155,7 +168,7 @@ def _tool_list(v, where: str, routes: Mapping) -> tuple:
 def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
     where = f"presets.{name}"
     _keys(raw, ("config", "values", "words", "intake", "refresh", "versions",
-                "params", "tools"), where)
+                "params", "tools", "upload"), where)
     config = raw.get("config")
     if not isinstance(config, dict):
         raise TableError(f"{where}.config must be an object")
@@ -174,7 +187,7 @@ def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
         if not _NAME_RE.fullmatch(vname):
             raise TableError(f"{vw}: bad name")
         _keys(spec, ("field", "min", "max", "default"), vw)
-        if not isinstance(spec.get("field"), str) or not spec["field"]:
+        if "field" in spec and (not isinstance(spec["field"], str) or not spec["field"]):
             raise TableError(f"{vw}.field must be a config key")
         _range(spec, vw, default=False)
         if "default" in spec and not (
@@ -194,6 +207,13 @@ def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
         mx = spec.get("max")
         if not isinstance(mx, int) or isinstance(mx, bool) or not 1 <= mx <= MAX_WORD_CHARS:
             raise TableError(f"{ww}.max must be an integer 1..{MAX_WORD_CHARS}")
+    upload = raw.get("upload")
+    if upload is not None:
+        _keys(upload, ("max_mb",), f"{where}.upload")
+        mb = upload.get("max_mb")
+        if not isinstance(mb, int) or isinstance(mb, bool) or not 1 <= mb <= MAX_UPLOAD_MB:
+            raise TableError(f"{where}.upload.max_mb must be an integer 1..{MAX_UPLOAD_MB}")
+        upload = {"max_mb": mb}
     tools = _tool_list(raw.get("tools") or [], f"{where}.tools", routes)
     intake = raw.get("intake")
     if intake is not None:
@@ -244,6 +264,7 @@ def _parse_preset(name: str, raw: Any, routes: Mapping) -> Preset:
         ),
         params=dict(params), tools=tools,
         words={w: {"max": s["max"]} for w, s in words.items()},
+        upload=upload,
     )
 
 
@@ -388,7 +409,8 @@ def expand(table: Table, msg: Any) -> tuple[Preset, dict]:
             raise Refused("too_long", f"value {name!r}={v} above {spec['max']}")
         if v < spec["min"]:
             raise Refused("bad_request", f"value {name!r}={v} below {spec['min']}")
-        config[spec["field"]] = float(v)
+        if "field" in spec:
+            config[spec["field"]] = float(v)
         if isinstance(prompt, str):
             prompt = prompt.replace("{" + name + "}", str(int(round(v))))
     said = _words(preset, msg.get("words"))
@@ -433,7 +455,7 @@ def plan(preset: Preset) -> dict:
     intake = None
     if preset.intake is not None:
         intake = f"/tools/{preset.intake['tool']}{preset.intake['path']}"
-    return {
+    out = {
         "intake": intake,
         "refresh": preset.refresh,
         "versions": [{"id": v["id"]} for v in preset.versions],
@@ -442,6 +464,9 @@ def plan(preset: Preset) -> dict:
             for pid, s in preset.params.items()
         ],
     }
+    if preset.upload is not None:
+        out["upload"] = True
+    return out
 
 
 def oneshot(preset: Preset, data: dict) -> dict:
@@ -592,10 +617,26 @@ class PresetSocket:
                                 request_id=str(data.get("request_id") or ""))
                     continue
             if mtype == "swap_source":
+                upload = self._preset.upload
                 try:
-                    frame = self._recv(SWAP_FRAME_TIMEOUT_S)
+                    frame = self._recv(SWAP_FRAME_TIMEOUT_S if upload is None
+                                       else UPLOAD_FRAME_TIMEOUT_S)
                 except TimeoutError:
                     frame = None
+                if upload is not None:
+                    # The frame goes to the session byte for byte; only the
+                    # bare command goes with it (no field of the client's).
+                    if not isinstance(frame, (bytes, bytearray)):
+                        self.refuse(Refused("bad_request", "swap_source without its frame"),
+                                    "swap_failed")
+                        continue
+                    if len(frame) > upload["max_mb"] * 1024 * 1024:
+                        self.refuse(Refused("too_long", f"swap_source frame of {len(frame)} "
+                                            f"bytes, above {upload['max_mb']} MiB"),
+                                    "swap_failed")
+                        continue
+                    self._pending.append(bytes(frame))
+                    return json.dumps({"type": "swap_source"})
                 if (isinstance(frame, (bytes, bytearray)) and len(frame) == 8
                         and struct.unpack("<II", frame)[1] == 0):
                     self._pending.append(bytes(frame))
