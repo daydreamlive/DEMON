@@ -148,6 +148,55 @@ def test_score_request_order(monkeypatch, tool):
     assert seen == [("POST", "/load")]
 
 
+def test_score_request_without_release_keeps_the_models(monkeypatch, tool):
+    port, seen = tool
+    tool_proxy.configure({"other": ("127.0.0.1", port)},
+                         resets={"other": "/load"}, poll_health=False)
+    log: list = []
+    _sa3_release(monkeypatch, log)
+
+    def during(ws):
+        sid = ws.sent[-1]["session_id"]
+        log.append(("open", registry.get(sid) is not None, list(seen)))
+
+    ws = _ScoreWs(during)
+    wa._handle_score_request(ws, "fake-sa3",
+                             {"type": "score_request", "release": False})
+
+    assert ws.sent == [{"type": "ready", "session_id": ws.sent[0]["session_id"]}]
+    sid = ws.sent[0]["session_id"]
+    # No release at open or close; registered while open, no reset then.
+    assert log == [("open", True, [])]
+    # Unregistered last (the reset fired) and the turn given up.
+    assert registry.get(sid) is None
+    assert seen == [("POST", "/load")]
+    with wa._SCORE_TURN:
+        assert wa._SCORE_LINE == []
+
+    # The next request gets its turn at once and releases as before.
+    nxt = _ScoreWs()
+    wa._handle_score_request(nxt, "fake-sa3", {"type": "score_request"})
+    assert _types(nxt) == ["ready"]
+    assert [e[0] for e in log] == ["open", "release", "release"]
+
+
+@pytest.mark.parametrize("request_frame", [
+    None,
+    {"type": "score_request"},
+    {"type": "score_request", "release": True},
+    {"type": "score_request", "release": "false"},
+    {"type": "score_request", "release": 0},
+    {"type": "score_request", "release": None},
+])
+def test_score_request_releases_unless_release_is_false(monkeypatch, request_frame):
+    log: list = []
+    _sa3_release(monkeypatch, log)
+    ws = _ScoreWs()
+    wa._handle_score_request(ws, "fake-sa3", request_frame)
+    assert _types(ws) == ["ready"]
+    assert [e[0] for e in log] == ["release", "release"]
+
+
 def test_score_request_preempts_a_live_session_and_waits(monkeypatch):
     log: list = []
     _sa3_release(monkeypatch, log)

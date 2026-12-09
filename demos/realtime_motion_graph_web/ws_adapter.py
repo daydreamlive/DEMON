@@ -1565,7 +1565,7 @@ def _await_score_turn(ws):
         told, told_at = position, time.monotonic()
 
 
-def _handle_score_request(ws, backend_family: str) -> None:
+def _handle_score_request(ws, backend_family: str, request=None) -> None:
     """A scoring request: a socket with no model behind it that holds the
     card for another tool. Requests take turns (``_SCORE_LINE``): a request
     waits for its turn before it registers, preempts or releases anything,
@@ -1573,9 +1573,17 @@ def _handle_score_request(ws, backend_family: str) -> None:
     preempted and the family released at open (then ``ready``) and again at
     close; registered first and unregistered last, so the registry is never
     empty while the card changes hands and the unregister fires the tool
-    resets."""
+    resets.
+
+    A request whose first frame says ``"release": false`` (only the JSON
+    value false; anything else, or no field, releases) keeps the loaded
+    models: it still takes its turn, registers, preempts, answers ``ready``
+    and unregisters, but runs the family's release at neither open nor
+    close. It holds the turn, not an empty card; the next request that
+    releases empties the card."""
     from acestep.streaming.families import FAMILY_SPECS
 
+    release = not (isinstance(request, dict) and request.get("release") is False)
     family_spec = FAMILY_SPECS.get(backend_family)
     if family_spec is None or family_spec.release is None:
         try:
@@ -1603,8 +1611,10 @@ def _handle_score_request(ws, backend_family: str) -> None:
         try:
             with _SESSION_LIFECYCLE_LOCK:
                 _preempt_active_session(session_id)
-                family_spec.release()
-            logger.info("score_request_ready session_id={}", session_id)
+                if release:
+                    family_spec.release()
+            logger.info("score_request_ready session_id={} release={}",
+                        session_id, release)
             ws.send(json.dumps({"type": "ready", "session_id": session_id}))
             with contextlib.suppress(ConnectionClosed):
                 for _ in ws:
@@ -1613,11 +1623,13 @@ def _handle_score_request(ws, backend_family: str) -> None:
             try:
                 with _SESSION_LIFECYCLE_LOCK:
                     _preempt_active_session(session_id)
-                    family_spec.release()
+                    if release:
+                        family_spec.release()
             finally:
                 session_registry.unregister(session_id)
                 presets.unbind(session_id)
-                logger.info("score_request_closed session_id={}", session_id)
+                logger.info("score_request_closed session_id={} release={}",
+                            session_id, release)
     finally:
         _leave_score_line(ticket)
 
@@ -1687,7 +1699,7 @@ def _handle_client_body(
                 pass
         return
     if isinstance(config_dict, dict) and config_dict.get("type") == "score_request":
-        _handle_score_request(ws, backend_family)
+        _handle_score_request(ws, backend_family, config_dict)
         return
 
     # Mint session_id immediately and bind it (plus the client's
