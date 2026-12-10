@@ -44,6 +44,7 @@ Latency depends on the length of the latent being generated, so each row states 
 | Stable Audio 3 small, TensorRT, 8 steps | TRT fp16mixed, 54 s / 614 latent frames | ~21 generations/s (DiT only), flat from depth 1 to 8 | 88 ms at depth 1, 277 ms at depth 4 (knob rides the next request) | ~7 s | 5-6 GB |
 | Stable Audio 3 SFX, TensorRT, 8 steps | TRT fp16mixed, 54 s / 614 latent frames; 4 s / 76 frames | 21.5 generations/s at 54 s, 31.5 at 4 s (DiT only, depth 4; flat from depth 1 to 8) | 48 ms at depth 1, 279 ms at depth 4 at 54 s; 32 ms and 193 ms at 4 s | ~7 s | 5-6 GB |
 | Magenta RealTime 2 | 60 s rolling window, 40 ms frames | 1.7x realtime (small), 0.93x (base) | 750 ms, the `mrt_lead` default | ~30 s sidecar warmup, once | not measured |
+| Magenta RealTime 3 (`mrt3_base`) | 56 s track as the window, 40 ms frames | 1.4x realtime in the stepper benchmark (28 ms per frame, p95 32 ms), 1.7x in a live session | 750 ms, the `mrt_lead` default | ~50 s sidecar compile, once | 13.8 GiB peak, JAX preallocation off |
 | MiniMax-Music3, TensorRT renderer | rolling song, 4 s render chunks | 1.3x realtime | 3,300-3,600 ms to the delivery frontier, plus the playback lead | ~30 s | 28.7 GB of 32 GB |
 | YuE2 3B, TensorRT acoustic stage | 60 s song | 70 ms tick, 32 ticks per full solve | 1,200 ms (denoise), 2,400-2,500 ms (seed, x0 target); a prompt change re-composes the song in 21-58 s | ~34 s | 21-22 GB |
 

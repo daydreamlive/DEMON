@@ -222,8 +222,10 @@ bank and `meta.mode` (`t2m` / `a2a`) whether the upload is a track.
   `mrt_cfg_drums` and adds `mrt_cfg_audio`, `mrt_cfg_role`, `mrt_role` (enum:
   `auto` or one of the seven roles) and `mrt_input_level` (backend-local).
 - **Speed (RTX 5090):** `mrt2_small` ~1.7x real time, `mrt2_base` ~0.93x
-  (below real time; expect underruns). `mrt3_base`: see the G0 numbers in
-  `notes/magenta_rt3/status/A_engine.md` (not yet in this doc).
+  (below real time; expect underruns). `mrt3_base` ~1.4x real time in the
+  stepper benchmark (28 ms mean, 32 ms p95 per 40 ms frame, weights cast to
+  bfloat16 at load, step encoder at float32 matmul precision) and ~1.7x in a
+  live session; 13.8 GiB peak on the card with JAX preallocation off.
 
 ### MRT3: accompaniment over the track
 
