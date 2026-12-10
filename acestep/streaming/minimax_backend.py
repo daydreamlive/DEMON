@@ -9,7 +9,7 @@ the AR stage and the chunked renderer run on a generation worker, and
 the frontier they advance is handed to the runner as append-only audio.
 
 That makes this the second append-only family behind the seam, after
-MRT2, and it inherits that family's shape:
+MRT, and it inherits that family's shape:
 
 * ``render_window`` IGNORES the runner's position hint and returns the
   next frontier chunk. Committed audio is never re-rendered --

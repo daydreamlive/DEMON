@@ -2,7 +2,7 @@ import { AudioPlayer, RemoteBackend, SLICE_FLAG_DELTA } from "/sdk/demon-client.
 
 // state
 const SAMPLE_RATE = 48000;
-const STUB_FRAMES = 9600; // the mrt2 create path ignores the handshake audio
+const STUB_FRAMES = 9600; // the mrt create path ignores the handshake audio
 const STUB_CHANNELS = 2;
 const PARAMS_TICK_MS = 100;
 const BAR_COUNT = 64;
@@ -92,7 +92,7 @@ function sendParams() {
 async function connect() {
   const gen = state.gen;
   const [prompt, promptB] = promptPair();
-  const config = { telemetry_version: 1, backend: "mrt2", prompt, prompt_b: promptB };
+  const config = { telemetry_version: 1, backend: "mrt", prompt, prompt_b: promptB };
   const remote = new RemoteBackend(
     wsUrl(), new Float32Array(STUB_FRAMES * STUB_CHANNELS), STUB_CHANNELS, config,
     { sliceWorkerUrl: "/sdk/sliceDecoder.worker.js" },
@@ -107,12 +107,12 @@ async function connect() {
   await remote.connect();
   if (gen !== state.gen) return void remote.close();
   if (!remote.initialBuffer) throw new Error("server sent no initial buffer");
-  console.info("mrt2 session", remote.backendSessionId);
+  console.info("mrt session", remote.backendSessionId);
   setStatus("ready");
 
   const manifest = remote.knobManifest?.knobs ?? {};
   state.knobs = Object.entries(manifest)
-    .filter(([name, entry]) => name.startsWith("mrt2_") && (entry.type === "float" || entry.type === "int"))
+    .filter(([name, entry]) => name.startsWith("mrt_") && (entry.type === "float" || entry.type === "int"))
     .map(([name, entry]) => ({ name, entry }));
   state.values = Object.fromEntries(state.knobs.map(({ name, entry }) => [name, entry.default ?? entry.min ?? 0]));
   renderKnobs();
@@ -154,7 +154,7 @@ function renderKnobs() {
     heading.className = "knob-heading";
     const caption = document.createElement("span");
     caption.className = "knob-label";
-    caption.textContent = name.replace(/^mrt2_/, "").replace(/_/g, " ");
+    caption.textContent = name.replace(/^mrt_/, "").replace(/_/g, " ");
     const value = document.createElement("span");
     value.className = "knob-value";
     const input = document.createElement("input");

@@ -102,7 +102,7 @@ MiniMaxBackend           append-only frontier behind GeneratorBackend
 ```
 
 `MiniMaxBackend` is the **second append-only family** behind the Tier-1
-seam, after MRT2, and it takes MRT2's shape: `render_window` ignores the
+seam, after MRT, and it takes MRT's shape: `render_window` ignores the
 runner's position hint and returns the next frontier chunk, the song is
 a rolling window the frontier overwrites and the player loops, and the
 runner writes each chunk verbatim (no edge crossfades, no wrap-spill
@@ -618,8 +618,8 @@ leading `[tag]`**.
   applies its own crossfade, which is not the runner's (its trailing fade
   is the mirror image), so it never validated `PipelineRunner`'s write.
   The runner now writes append-only chunks verbatim; that path is covered
-  by `tests/unit/test_mrt2_backend.py::test_runner_writes_append_only_chunks_verbatim`
-  with the MRT2 backend, not yet by a live MiniMax session.
+  by `tests/unit/test_mrt_backend.py::test_runner_writes_append_only_chunks_verbatim`
+  with the MRT backend, not yet by a live MiniMax session.
 * **Headroom is thin on a 32 GB card.** 28.7 GB in use for a session,
   with the desktop's share on top. The next 1.1 GB is the LM head: it
   scores all 151,936 tokens every frame and the sampler admits 16,385

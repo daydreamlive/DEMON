@@ -551,7 +551,7 @@ class StreamingSession:
         checkpoint: str,
         config: SessionConfig,
         # None for families whose generation lives behind the backend
-        # seam without the ACE engine stack (e.g. mrt2's sidecar).
+        # seam without the ACE engine stack (e.g. mrt's sidecar).
         engine_session: Session | None,
         stream,
         state: SessionState,
@@ -1042,7 +1042,7 @@ class StreamingSession:
             self.audio_eng.stop()
         except Exception as exc:
             logger.warning("audio_engine_stop_raised error={}", exc)
-        # Backend-owned resources first (e.g. the MRT2 sidecar
+        # Backend-owned resources first (e.g. the MRT sidecar
         # socket); families without a close() have nothing to do.
         close = getattr(self.backend, "close", None)
         if close is not None:
@@ -2408,7 +2408,7 @@ class StreamingSession:
         if origin is CommandOrigin.EXTERNAL:
             self.bus.publish(PromptBlendEcho(value=v))
             return
-        # Backend control hook — same pattern as set_prompt: MRT2 lerps
+        # Backend control hook — same pattern as set_prompt: MRT lerps
         # cached style embeddings in its sidecar; ACE recomposes the
         # cached conditioning pairs below.
         handle = getattr(self.backend, "handle_set_prompt_blend", None)

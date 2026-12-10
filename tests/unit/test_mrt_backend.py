@@ -1,4 +1,4 @@
-"""MRT2 backend family: frame protocol + append-only frontier semantics.
+"""MRT backend family: frame protocol + append-only frontier semantics.
 
 Covers the pieces that don't need the sidecar (or a GPU):
 
@@ -10,8 +10,8 @@ Covers the pieces that don't need the sidecar (or a GPU):
   knob universe registration; the homonym guard in
   test_knob_homonyms.py picks the universe up automatically).
 
-The live path (real sidecar in the MRT2 venv, WS session end-to-end)
-is exercised manually; see scripts/mrt2_sidecar.py.
+The live path (real sidecar in the Magenta RT venv, WS session end-to-end)
+is exercised manually; see scripts/mrt_sidecar.py.
 """
 
 import socket
@@ -22,13 +22,13 @@ import pytest
 
 from acestep.streaming.generator_backend import Capabilities, TickContext
 from acestep.streaming.knobs import KnobState
-from acestep.streaming.mrt2 import protocol as mp
-from acestep.streaming.mrt2.backend import (
+from acestep.streaming.mrt import protocol as mp
+from acestep.streaming.mrt.backend import (
     WINDOW_S,
     WINDOW_SAMPLES,
     XFADE,
-    MRT2Backend,
-    mrt2_knob_specs,
+    MRTBackend,
+    mrt_knob_specs,
 )
 
 
@@ -130,10 +130,10 @@ class _State:
 
 def make_backend():
     client = FakeClient()
-    backend = MRT2Backend(
+    backend = MRTBackend(
         config=None,
         state=_State(),
-        midi_knobs=KnobState(mrt2_knob_specs()),
+        midi_knobs=KnobState(mrt_knob_specs()),
         client=client,
     )
     return backend, client
@@ -162,7 +162,7 @@ def test_contract_surface():
     assert not backend.has_renderable_state()
     assert backend.render_full() is None
     names = {s.name for s in backend.knob_specs()}
-    assert all(n.startswith("mrt2_") for n in names)
+    assert all(n.startswith("mrt_") for n in names)
 
 
 def test_produce_grants_credit_for_the_lead():
@@ -173,7 +173,7 @@ def test_produce_grants_credit_for_the_lead():
     assert fresh is False  # nothing fed yet
     credits = [m for m in client.sent if m["type"] == "credit"]
     assert len(credits) == 1
-    # default mrt2_lead = 0.75 s -> ceil(0.75 * 48000 / 1920) = 19 frames
+    # default mrt_lead = 0.75 s -> ceil(0.75 * 48000 / 1920) = 19 frames
     assert credits[0]["frames"] == 19
     # No double-grant while the first is outstanding.
     backend.produce(knobs, _ctx(0.0), "generate")
@@ -258,7 +258,7 @@ def test_knob_changes_forward_once():
     baseline = [m for m in client.sent if m["type"] == "knobs"]
     assert len(baseline) == 1  # initial defaults forwarded once
 
-    state.update({"mrt2_temperature": 2.0})
+    state.update({"mrt_temperature": 2.0})
     backend.produce(backend.read_knobs(), _ctx(0.0), "generate")
     backend.produce(backend.read_knobs(), _ctx(0.0), "generate")
     updates = [m for m in client.sent if m["type"] == "knobs"][1:]
@@ -276,8 +276,8 @@ def test_prompt_hooks_forward_to_sidecar():
 def test_family_is_registered():
     from acestep.streaming.families import FAMILY_SPECS, get_family
 
-    spec = FAMILY_SPECS["mrt2"]
-    assert get_family("mrt2") is spec
+    spec = FAMILY_SPECS["mrt"]
+    assert get_family("mrt") is spec
     assert callable(spec.create_session) and callable(spec.preflight)
     assert spec.warmup_policy == "none"
     assert spec.prompt_policy == "acestep"
@@ -287,13 +287,13 @@ def test_family_is_registered():
     assert spec.shutdown is not None
     assert spec.supports_extensions is False
     universe = spec.knob_universe()
-    assert {s.name for s in universe} == {s.name for s in mrt2_knob_specs()}
+    assert {s.name for s in universe} == {s.name for s in mrt_knob_specs()}
 
 
 def test_checkpoint_alias_boots_the_family():
     from acestep.streaming.families import resolve_checkpoint
 
-    assert resolve_checkpoint("mrt2-sidecar") == ("mrt2", "mrt2")
+    assert resolve_checkpoint("mrt-sidecar") == ("mrt", "mrt")
 
 
 # ---------------------------------------------------------------------------
@@ -340,8 +340,8 @@ def test_preflight_reports_a_missing_sidecar(monkeypatch):
     from acestep.streaming.families import get_family
     from acestep.streaming.preflight import PreflightRequest
 
-    monkeypatch.setenv("DEMON_MRT2_SIDECAR", f"127.0.0.1:{_free_port()}")
-    res = get_family("mrt2").preflight(PreflightRequest(model_id="mrt2"))
+    monkeypatch.setenv("DEMON_MRT_SIDECAR", f"127.0.0.1:{_free_port()}")
+    res = get_family("mrt").preflight(PreflightRequest(model_id="mrt"))
     assert not res.ok
     assert "not running" in res.title
 
@@ -354,8 +354,8 @@ def test_preflight_passes_when_the_sidecar_listens(monkeypatch):
     srv.bind(("127.0.0.1", 0))
     srv.listen(1)
     try:
-        monkeypatch.setenv("DEMON_MRT2_SIDECAR", f"127.0.0.1:{srv.getsockname()[1]}")
-        res = get_family("mrt2").preflight(PreflightRequest(model_id="mrt2"))
+        monkeypatch.setenv("DEMON_MRT_SIDECAR", f"127.0.0.1:{srv.getsockname()[1]}")
+        res = get_family("mrt").preflight(PreflightRequest(model_id="mrt"))
         assert res.ok, res
     finally:
         srv.close()
@@ -404,26 +404,26 @@ class _FakeSidecar:
 
 def test_create_session_through_the_family_seam(monkeypatch):
     """The family create path builds a StreamingSession with canvas=None
-    and an MRT2Backend connected over TCP; close() closes the link."""
+    and an MRTBackend connected over TCP; close() closes the link."""
     from acestep.streaming.config import SessionConfig
     from acestep.streaming.families import get_family
-    from acestep.streaming.mrt2.backend import close_open_clients
+    from acestep.streaming.mrt.backend import close_open_clients
     from acestep.streaming.session import StreamingSession
 
     side = _FakeSidecar()
-    monkeypatch.setenv("DEMON_MRT2_SIDECAR", f"127.0.0.1:{side.port}")
+    monkeypatch.setenv("DEMON_MRT_SIDECAR", f"127.0.0.1:{side.port}")
     try:
-        cfg = SessionConfig.from_dict({"backend": "mrt2", "prompt": "lofi"})
-        ss = get_family("mrt2").create_session(
-            StreamingSession, audio=None, config=cfg, checkpoint="mrt2",
-            session_id="t-mrt2", decoder_backend="eager", vae_backend="eager",
+        cfg = SessionConfig.from_dict({"backend": "mrt", "prompt": "lofi"})
+        ss = get_family("mrt").create_session(
+            StreamingSession, audio=None, config=cfg, checkpoint="mrt",
+            session_id="t-mrt", decoder_backend="eager", vae_backend="eager",
             offload_text_encoder=False, checkpoint_dir=None,
             model_extension=None,
         )
         try:
             assert ss.canvas is None
             assert ss.session is None and ss.stream is None
-            assert isinstance(ss.backend, MRT2Backend)
+            assert isinstance(ss.backend, MRTBackend)
             assert ss.lora_available is False
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline and not any(
@@ -445,12 +445,12 @@ def test_malformed_sidecar_address_is_named_not_raised_bare(monkeypatch, raw):
     from acestep.streaming.families import get_family
     from acestep.streaming.preflight import PreflightRequest
 
-    monkeypatch.setenv("DEMON_MRT2_SIDECAR", raw)
-    res = get_family("mrt2").preflight(PreflightRequest(model_id="mrt2"))
-    assert not res.ok and res.title == "MRT2 sidecar address invalid"
-    assert "DEMON_MRT2_SIDECAR" in res.lines[0] and "host:port" in res.lines[0]
-    with pytest.raises(RuntimeError, match="DEMON_MRT2_SIDECAR.*host:port"):
-        MRT2Backend(config=None, state=_State(), midi_knobs=KnobState(mrt2_knob_specs()))
+    monkeypatch.setenv("DEMON_MRT_SIDECAR", raw)
+    res = get_family("mrt").preflight(PreflightRequest(model_id="mrt"))
+    assert not res.ok and res.title == "MRT sidecar address invalid"
+    assert "DEMON_MRT_SIDECAR" in res.lines[0] and "host:port" in res.lines[0]
+    with pytest.raises(RuntimeError, match="DEMON_MRT_SIDECAR.*host:port"):
+        MRTBackend(config=None, state=_State(), midi_knobs=KnobState(mrt_knob_specs()))
 
 
 def test_sidecar_address_parses_host_and_port():
@@ -470,7 +470,7 @@ class _RunnerState(_State):
 
 @pytest.mark.parametrize("playhead_s", [0.0, 59.0])
 def test_runner_writes_append_only_chunks_verbatim(monkeypatch, playhead_s):
-    """Driving the real PipelineRunner with the MRT2 backend, the buffer
+    """Driving the real PipelineRunner with the MRT backend, the buffer
     must equal the fed PCM sample for sample: no edge crossfades toward
     stale buffer content (every chunk seam), and no wrap-spill second
     render that pops the next chunk and writes it at sample 0 (a
@@ -528,7 +528,7 @@ def test_client_close_shuts_the_socket_down_so_the_sidecar_sees_eof():
     """close() must shutdown(SHUT_RDWR) before close(): on Linux a bare
     close() from another thread while the reader is blocked in recv()
     sends no FIN, and the one-session sidecar keeps serving a dead peer."""
-    from acestep.streaming.mrt2.backend import SidecarClient
+    from acestep.streaming.mrt.backend import SidecarClient
 
     side = _FakeSidecar()
     try:
@@ -564,7 +564,7 @@ def test_client_heartbeat_runs_without_runner_ticks(monkeypatch):
     """Pings come from the client's own thread (the runner stops calling
     produce() during the idle pause), and a sidecar that stops answering
     flips the link to lost with a reason."""
-    from acestep.streaming.mrt2 import backend as mb
+    from acestep.streaming.mrt import backend as mb
 
     monkeypatch.setattr(mb, "PING_EVERY_S", 0.05)
     monkeypatch.setattr(mb, "LOST_AFTER_S", 0.3)
@@ -586,8 +586,8 @@ def _load_sidecar_module():
     import importlib.util
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[2] / "scripts" / "mrt2_sidecar.py"
-    spec = importlib.util.spec_from_file_location("mrt2_sidecar_under_test", path)
+    path = Path(__file__).resolve().parents[2] / "scripts" / "mrt_sidecar.py"
+    spec = importlib.util.spec_from_file_location("mrt_sidecar_under_test", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -638,12 +638,12 @@ def test_sidecar_loss_ends_the_session_with_an_error(monkeypatch):
     from acestep.streaming.session import StreamingSession
 
     side = _FakeSidecar()
-    monkeypatch.setenv("DEMON_MRT2_SIDECAR", f"127.0.0.1:{side.port}")
+    monkeypatch.setenv("DEMON_MRT_SIDECAR", f"127.0.0.1:{side.port}")
     try:
-        cfg = SessionConfig.from_dict({"backend": "mrt2", "prompt": "lofi"})
-        ss = get_family("mrt2").create_session(
-            StreamingSession, audio=None, config=cfg, checkpoint="mrt2",
-            session_id="t-mrt2-loss", decoder_backend="eager",
+        cfg = SessionConfig.from_dict({"backend": "mrt", "prompt": "lofi"})
+        ss = get_family("mrt").create_session(
+            StreamingSession, audio=None, config=cfg, checkpoint="mrt",
+            session_id="t-mrt-loss", decoder_backend="eager",
             vae_backend="eager", offload_text_encoder=False,
             checkpoint_dir=None, model_extension=None,
         )
@@ -662,7 +662,7 @@ def test_sidecar_loss_ends_the_session_with_an_error(monkeypatch):
         deadline = time.monotonic() + 2.0
         while not errors and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert errors and "mrt2 sidecar link lost" in errors[0].message
+        assert errors and "mrt sidecar link lost" in errors[0].message
     finally:
         side.close()
 
@@ -681,7 +681,7 @@ def test_credit_dropped_by_a_sidecar_error_is_refunded():
 
 
 def test_client_records_credit_dropped_from_the_sidecar_err():
-    from acestep.streaming.mrt2.backend import SidecarClient
+    from acestep.streaming.mrt.backend import SidecarClient
 
     side = _FakeSidecar()
     try:

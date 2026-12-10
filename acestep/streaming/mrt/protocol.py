@@ -1,13 +1,13 @@
-"""MRT2 sidecar frame protocol: the single source of truth.
+"""MRT sidecar frame protocol: the single source of truth.
 
 The Magenta RT 2 model runs out-of-process (JAX has no CUDA on native
 Windows; the generation loop lives in a WSL venv or on a pod) behind a
 deliberately tiny TCP protocol. This module defines it once; both ends
 import it:
 
-* the in-process :class:`~acestep.streaming.mrt2.backend.MRT2Backend`
+* the in-process :class:`~acestep.streaming.mrt.backend.MRTBackend`
   imports it normally, and
-* ``scripts/mrt2_sidecar.py`` loads THIS FILE via
+* ``scripts/mrt_sidecar.py`` loads THIS FILE via
   ``importlib.util.spec_from_file_location``, never ``import acestep``,
   because the sidecar venv has magenta_rt + JAX but no torch, and the
   ``acestep`` package import would pull the GPU stack.
@@ -93,7 +93,7 @@ PEER_IDLE_DROP_S = 20.0
 def parse_sidecar_address(raw: str) -> tuple:
     """Parse a ``host:port`` sidecar address (empty host = DEFAULT_HOST).
 
-    Raises ``ValueError`` with a message naming ``DEMON_MRT2_SIDECAR`` and
+    Raises ``ValueError`` with a message naming ``DEMON_MRT_SIDECAR`` and
     the expected form, so the boot preflight and the session create path
     report the same thing.
     """
@@ -106,19 +106,19 @@ def parse_sidecar_address(raw: str) -> tuple:
             raise ValueError
     except ValueError:
         raise ValueError(
-            f"DEMON_MRT2_SIDECAR={raw!r} is not a valid address; expected "
+            f"DEMON_MRT_SIDECAR={raw!r} is not a valid address; expected "
             f"host:port, e.g. {DEFAULT_HOST}:{DEFAULT_PORT}"
         ) from None
     return host or DEFAULT_HOST, port_n
 
 
 def sidecar_address() -> tuple:
-    """Resolve the sidecar address from ``DEMON_MRT2_SIDECAR``
+    """Resolve the sidecar address from ``DEMON_MRT_SIDECAR``
     (``host:port``), defaulting to the localhost port above. Lives here
     (stdlib only) so the boot preflight can resolve it without importing
     the backend. Raises ``ValueError`` (see :func:`parse_sidecar_address`)
     on a malformed value."""
-    raw = os.environ.get("DEMON_MRT2_SIDECAR", "")
+    raw = os.environ.get("DEMON_MRT_SIDECAR", "")
     if raw:
         return parse_sidecar_address(raw)
     return DEFAULT_HOST, DEFAULT_PORT

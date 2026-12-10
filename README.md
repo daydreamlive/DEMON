@@ -27,7 +27,7 @@ A server boots one family (`--checkpoint <alias>`). Every client speaks the same
 |---|---|---|---|
 | [Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-small-music) (small-music, medium) | Featured | Per-frame curves, prompt morphing, audio-to-audio from an uploaded source | `sa3-small`, `sa3-medium`, `sa3-sfx` |
 | [ACE-Step v1.5](https://huggingface.co/ACE-Step/Ace-Step1.5) (turbo 2B, XL turbo 5B) | Featured, the default install | Per-frame curves on every solver knob, prompt A/B morphing, LoRA hot-swap, timbre and structure references, audio in | default; `xl` |
-| Magenta RealTime 2 (`mrt2_small`, `mrt2_base`) | Experimental; JAX sidecar | Prompt A/B blend, sampling and guidance knobs; append-only | `mrt2-sidecar` |
+| Magenta RealTime 2 (`mrt2_small`, `mrt2_base`) | Experimental; JAX sidecar | Prompt A/B blend, sampling and guidance knobs; append-only | `mrt-sidecar` |
 | [MiniMax-Music3](https://huggingface.co/MiniMaxAI/MiniMax-Music3) | Experimental; needs a 32 GB card | Style prompt and lyrics; append-only | `minimax-music3` |
 | [YuE2](https://github.com/multimodal-art-projection/YuE) (3B) | Experimental; non-commercial weights | Style prompt and lyrics compose the song; denoise, step count, x0 target, feedback and seed reshape it live | `yue2-3b` |
 
@@ -43,7 +43,7 @@ Latency depends on the length of the latent being generated, so each row states 
 | Stable Audio 3 medium, TensorRT, 8 steps | 54 s window, 646 latent frames | 6.3 generations/s, flat from depth 1 to 8 | 218 ms at depth 1, 1,202 ms at depth 4 (knob rides the next request) | 17-21 s | 8-11 GB |
 | Stable Audio 3 small, TensorRT, 8 steps | TRT fp16mixed, 54 s / 614 latent frames | ~21 generations/s (DiT only), flat from depth 1 to 8 | 88 ms at depth 1, 277 ms at depth 4 (knob rides the next request) | ~7 s | 5-6 GB |
 | Stable Audio 3 SFX, TensorRT, 8 steps | TRT fp16mixed, 54 s / 614 latent frames; 4 s / 76 frames | 21.5 generations/s at 54 s, 31.5 at 4 s (DiT only, depth 4; flat from depth 1 to 8) | 48 ms at depth 1, 279 ms at depth 4 at 54 s; 32 ms and 193 ms at 4 s | ~7 s | 5-6 GB |
-| Magenta RealTime 2 | 60 s rolling window, 40 ms frames | 1.7x realtime (small), 0.93x (base) | 750 ms, the `mrt2_lead` default | ~30 s sidecar warmup, once | not measured |
+| Magenta RealTime 2 | 60 s rolling window, 40 ms frames | 1.7x realtime (small), 0.93x (base) | 750 ms, the `mrt_lead` default | ~30 s sidecar warmup, once | not measured |
 | MiniMax-Music3, TensorRT renderer | rolling song, 4 s render chunks | 1.3x realtime | 3,300-3,600 ms to the delivery frontier, plus the playback lead | ~30 s | 28.7 GB of 32 GB |
 | YuE2 3B, TensorRT acoustic stage | 60 s song | 70 ms tick, 32 ticks per full solve | 1,200 ms (denoise), 2,400-2,500 ms (seed, x0 target); a prompt change re-composes the song in 21-58 s | ~34 s | 21-22 GB |
 
@@ -87,10 +87,10 @@ uv run python -u -m demos.realtime_motion_graph_web.run
 
 Click **Play**. The first start takes ~15 s while the model and engines load, then audio streams continuously and every control in the drawer is live. The bare launch runs all-TensorRT and needs the engines `demon-setup` built; after `demon-setup --skip-engines`, launch with `-- --accel compile` instead.
 
-**Experimental families** boot with their own alias and serve a page on the backend port. Magenta RealTime 2 needs its sidecar running first (`python scripts/mrt2_sidecar.py --model mrt2_small`, in a Linux/WSL venv), MiniMax-Music3 needs the model under `DEMON_MINIMAX_DIR`, YuE2 needs the `DEMON_YUE2_*` environment; all three are spelled out in [docs/FAMILIES.md](docs/FAMILIES.md).
+**Experimental families** boot with their own alias and serve a page on the backend port. Magenta RealTime 2 needs its sidecar running first (`python scripts/mrt_sidecar.py --model mrt2_small`, in a Linux/WSL venv), MiniMax-Music3 needs the model under `DEMON_MINIMAX_DIR`, YuE2 needs the `DEMON_YUE2_*` environment; all three are spelled out in [docs/FAMILIES.md](docs/FAMILIES.md).
 
 ```bash
-uv run python -u -m demos.realtime_motion_graph_web.run -- --checkpoint mrt2-sidecar     # http://localhost:1318/mrt2/
+uv run python -u -m demos.realtime_motion_graph_web.run -- --checkpoint mrt-sidecar     # http://localhost:1318/mrt/
 uv run python -u -m demos.realtime_motion_graph_web.run -- --checkpoint minimax-music3   # http://localhost:1318/minimax/
 uv run python -u -m demos.realtime_motion_graph_web.run -- --checkpoint yue2-3b          # http://localhost:1318/yue2/
 ```

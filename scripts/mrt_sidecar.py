@@ -1,19 +1,19 @@
 #!/usr/bin/env python
-"""Magenta RT 2 generation sidecar for the DEMON ``mrt2`` backend family.
+"""Magenta RT 2 generation sidecar for the DEMON ``mrt`` backend family.
 
 Runs NEXT TO the JAX model, not inside the DEMON server process: JAX has
-no CUDA on native Windows, so this script lives in the MRT2 venv (WSL:
-``~/.venvs/mrt2``, see notes/magenta-realtime) or on a Linux pod, and
-serves frames to :class:`acestep.streaming.mrt2.backend.MRT2Backend`
-over the tiny TCP protocol in ``acestep/streaming/mrt2/protocol.py``.
+no CUDA on native Windows, so this script lives in the Magenta RT venv (WSL:
+``~/.venvs/mrt``, see notes/magenta-realtime) or on a Linux pod, and
+serves frames to :class:`acestep.streaming.mrt.backend.MRTBackend`
+over the tiny TCP protocol in ``acestep/streaming/mrt/protocol.py``.
 
 That protocol module is loaded BY FILE PATH (spec_from_file_location),
 never via ``import acestep``; the acestep package import would pull
 torch, which this venv deliberately does not have.
 
-Usage (from the repo root, inside the MRT2 venv):
+Usage (from the repo root, inside the Magenta RT venv):
 
-    python scripts/mrt2_sidecar.py --model mrt2_small
+    python scripts/mrt_sidecar.py --model mrt2_small
 
 The model is loaded and JIT-warmed once at startup (~30s); connections
 are then served one at a time. Generation is credit-paced: the loop
@@ -44,14 +44,14 @@ import numpy as np
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_PROTO_PATH = _REPO_ROOT / "acestep" / "streaming" / "mrt2" / "protocol.py"
-_spec = importlib.util.spec_from_file_location("mrt2_protocol", _PROTO_PATH)
+_PROTO_PATH = _REPO_ROOT / "acestep" / "streaming" / "mrt" / "protocol.py"
+_spec = importlib.util.spec_from_file_location("mrt_protocol", _PROTO_PATH)
 mp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mp)
 
 
 def log(msg: str) -> None:
-    print(f"[mrt2-sidecar +{time.monotonic() - _T0:9.2f}s] {msg}", flush=True)
+    print(f"[mrt-sidecar +{time.monotonic() - _T0:9.2f}s] {msg}", flush=True)
 
 
 _T0 = time.monotonic()

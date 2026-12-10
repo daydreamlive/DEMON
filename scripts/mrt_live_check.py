@@ -1,19 +1,19 @@
 #!/usr/bin/env python
-"""Live smoke test for the MRT2 backend against a running sidecar.
+"""Live smoke test for the MRT backend against a running sidecar.
 
-Drives MRT2Backend exactly the way PipelineRunner does (sync_source →
+Drives MRTBackend exactly the way PipelineRunner does (sync_source →
 read_knobs → produce → render_window), with a simulated real-time
 playhead, for ~12 seconds of audio: prompt A for the first stretch, a
 prompt change mid-stream, and a temperature move near the end. Writes
-the assembled rolling-window audio to ``out/mrt2_live_check.wav`` and
+the assembled rolling-window audio to ``out/mrt_live_check.wav`` and
 prints frontier/latency stats.
 
 Run on the Windows side (repo venv) with the sidecar already up in the
-MRT2 venv:
+Magenta RT venv:
 
-    (WSL)  source ~/.venvs/mrt2/bin/activate && \
-           python /mnt/c/_dev/projects/DEMON/scripts/mrt2_sidecar.py
-    (Win)  .venv/Scripts/python.exe scripts/mrt2_live_check.py
+    (WSL)  source ~/.venvs/mrt/bin/activate && \
+           python /mnt/c/_dev/projects/DEMON/scripts/mrt_sidecar.py
+    (Win)  .venv/Scripts/python.exe scripts/mrt_live_check.py
 """
 
 import sys
@@ -26,12 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from acestep.streaming.generator_backend import TickContext  # noqa: E402
 from acestep.streaming.knobs import KnobState  # noqa: E402
-from acestep.streaming.mrt2 import protocol as mp  # noqa: E402
-from acestep.streaming.mrt2.backend import (  # noqa: E402
+from acestep.streaming.mrt import protocol as mp  # noqa: E402
+from acestep.streaming.mrt.backend import (  # noqa: E402
     WINDOW_S,
     WINDOW_SAMPLES,
-    MRT2Backend,
-    mrt2_knob_specs,
+    MRTBackend,
+    mrt_knob_specs,
 )
 
 
@@ -45,8 +45,8 @@ class _State:
 
 def main() -> int:
     run_s = 12.0
-    knobs = KnobState(mrt2_knob_specs())
-    backend = MRT2Backend(config=None, state=_State(), midi_knobs=knobs)
+    knobs = KnobState(mrt_knob_specs())
+    backend = MRTBackend(config=None, state=_State(), midi_knobs=knobs)
 
     buf = np.zeros((WINDOW_SAMPLES, mp.CHANNELS), dtype=np.float32)
     t_start = time.monotonic()
@@ -68,8 +68,8 @@ def main() -> int:
             backend.handle_set_prompt("aggressive drum and bass, fast breaks")
         if wall > 9.5 and not temp_changed:
             temp_changed = True
-            print(f"[{wall:5.2f}s] mrt2_temperature -> 2.2")
-            knobs.update({"mrt2_temperature": 2.2})
+            print(f"[{wall:5.2f}s] mrt_temperature -> 2.2")
+            knobs.update({"mrt_temperature": 2.2})
 
         backend.sync_source(ctx)
         raw = backend.read_knobs()
@@ -98,7 +98,7 @@ def main() -> int:
 
     out = Path(__file__).resolve().parent.parent / "out"
     out.mkdir(exist_ok=True)
-    path = out / "mrt2_live_check.wav"
+    path = out / "mrt_live_check.wav"
     try:
         import soundfile as sf
 

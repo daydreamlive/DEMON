@@ -7,7 +7,7 @@ and calls in here once per wake-up.
 
 Two canvas kinds, from the backend's ``Capabilities.refines_audio``:
 
-- **append-only** (``refines_audio`` False, MRT2 / MiniMax): audio is
+- **append-only** (``refines_audio`` False, MRT / MiniMax): audio is
   written once at a moving frontier. A dirty cell is analysed only when
   its whole input window (cell plus context, clipped to the canvas) lies
   behind the frontier, oldest write first. Results are ``settled``.

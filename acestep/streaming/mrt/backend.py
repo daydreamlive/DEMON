@@ -1,4 +1,4 @@
-"""MRT2Backend: Magenta RT 2 behind the GeneratorBackend seam.
+"""MRTBackend: Magenta RT 2 behind the GeneratorBackend seam.
 
 The model is autoregressive (recurrentgemma over SpectroStream codec
 tokens): it emits final 40 ms frames from a recurrent state and can
@@ -19,9 +19,9 @@ family sits behind the seam:
   its head; that overlap rewrites identical samples and is redundant
   under the gated runner.
 * Generation runs out-of-process (JAX has no CUDA on native Windows):
-  this class is a thin TCP client to ``scripts/mrt2_sidecar.py``
-  (protocol: :mod:`acestep.streaming.mrt2.protocol`), pacing the
-  sidecar with credit so the frontier stays ``mrt2_lead`` seconds
+  this class is a thin TCP client to ``scripts/mrt_sidecar.py``
+  (protocol: :mod:`acestep.streaming.mrt.protocol`), pacing the
+  sidecar with credit so the frontier stays ``mrt_lead`` seconds
   ahead of the playhead. For an append-only model that buffered lead
   IS the knob-to-ear latency, so it is an operator knob, not a
   constant.
@@ -30,7 +30,7 @@ Conditioning: ``set_prompt`` / ``set_prompt_blend`` route here from
 the session (backend control hooks); the sidecar embeds tags via
 MusicCoCa and lerps A↔B embeddings for the blend. Sampling knobs
 (temperature / top_k / three CFG scales) ride the ordinary params
-channel as ``mrt2_``-prefixed bank knobs (group ``"mrt2"``) and are
+channel as ``mrt_``-prefixed bank knobs (group ``"mrt"``) and are
 forwarded to the sidecar when they move; they apply at 40 ms frame
 granularity on the generation frontier.
 """
@@ -57,7 +57,7 @@ from acestep.streaming.generator_backend import (
     UnsupportedOperation,
 )
 from acestep.streaming.knobs import KnobSpec
-from acestep.streaming.mrt2 import protocol as mp
+from acestep.streaming.mrt import protocol as mp
 
 # Rolling-window song shape (plan §3.6 v1): the synthetic duration the
 # session declares and the player loops.
@@ -83,40 +83,40 @@ LOST_AFTER_S = mp.LOST_AFTER_S
 MAX_GRANT_FRAMES = 50
 
 
-def mrt2_knob_specs() -> list:
-    """The MRT2 family knob universe (also the homonym-guard manifest;
+def mrt_knob_specs() -> list:
+    """The MRT family knob universe (also the homonym-guard manifest;
     see families.FAMILY_KNOB_UNIVERSES). All names carry the family
     prefix per plan §3.3; none of these mean anything to another
     family. CFG bounds mirror the model's documented [-1, 7] range."""
     return [
         KnobSpec(
-            "mrt2_temperature", default=1.3, min_val=0.0, max_val=4.0,
-            group="mrt2",
+            "mrt_temperature", default=1.3, min_val=0.0, max_val=4.0,
+            group="mrt",
             description="Sampling temperature for the token sampler.",
         ),
         KnobSpec(
-            "mrt2_top_k", default=40, min_val=1.0, max_val=1024.0,
-            type="int", group="mrt2",
+            "mrt_top_k", default=40, min_val=1.0, max_val=1024.0,
+            type="int", group="mrt",
             description="Top-k sampling threshold.",
         ),
         KnobSpec(
-            "mrt2_cfg_musiccoca", default=3.0, min_val=-1.0, max_val=7.0,
-            group="mrt2",
+            "mrt_cfg_musiccoca", default=3.0, min_val=-1.0, max_val=7.0,
+            group="mrt",
             description="MusicCoCa (style/prompt) CFG scale.",
         ),
         KnobSpec(
-            "mrt2_cfg_notes", default=1.0, min_val=-1.0, max_val=7.0,
-            group="mrt2",
+            "mrt_cfg_notes", default=1.0, min_val=-1.0, max_val=7.0,
+            group="mrt",
             description="Notes-conditioning CFG scale.",
         ),
         KnobSpec(
-            "mrt2_cfg_drums", default=1.0, min_val=-1.0, max_val=7.0,
-            group="mrt2",
+            "mrt_cfg_drums", default=1.0, min_val=-1.0, max_val=7.0,
+            group="mrt",
             description="Drums-conditioning CFG scale.",
         ),
         KnobSpec(
-            "mrt2_lead", default=0.75, min_val=0.3, max_val=3.0,
-            group="mrt2",
+            "mrt_lead", default=0.75, min_val=0.3, max_val=3.0,
+            group="mrt",
             description="Target generation lead over the playhead in "
                         "seconds. Append-only audio cannot be revised, "
                         "so this IS the knob-to-ear latency floor; "
@@ -126,13 +126,13 @@ def mrt2_knob_specs() -> list:
     ]
 
 
-# Knob name -> sidecar control field. (mrt2_lead is backend-local.)
+# Knob name -> sidecar control field. (mrt_lead is backend-local.)
 _SIDECAR_KNOBS = {
-    "mrt2_temperature": "temperature",
-    "mrt2_top_k": "top_k",
-    "mrt2_cfg_musiccoca": "cfg_musiccoca",
-    "mrt2_cfg_notes": "cfg_notes",
-    "mrt2_cfg_drums": "cfg_drums",
+    "mrt_temperature": "temperature",
+    "mrt_top_k": "top_k",
+    "mrt_cfg_musiccoca": "cfg_musiccoca",
+    "mrt_cfg_notes": "cfg_notes",
+    "mrt_cfg_drums": "cfg_drums",
 }
 
 
@@ -156,7 +156,7 @@ def close_open_clients() -> int:
 
 
 class SidecarClient:
-    """Blocking-socket client to the MRT2 sidecar with a reader thread.
+    """Blocking-socket client to the MRT sidecar with a reader thread.
 
     Audio chunks land in an internal queue the backend drains on the
     runner thread; control sends happen from whatever thread the
@@ -188,25 +188,25 @@ class SidecarClient:
         self._sock.sendall(mp.pack_json({"type": "hello"}))
         kind, payload = mp.recv_msg(self._sock)
         if kind != mp.MSG_JSON:
-            raise ConnectionError("mrt2 sidecar: expected meta, got audio")
+            raise ConnectionError("mrt sidecar: expected meta, got audio")
         meta = mp.unpack_json(payload)
         if meta.get("type") != "meta":
-            raise ConnectionError(f"mrt2 sidecar: expected meta, got {meta.get('type')!r}")
+            raise ConnectionError(f"mrt sidecar: expected meta, got {meta.get('type')!r}")
         if (
             meta.get("sample_rate") != mp.SAMPLE_RATE
             or meta.get("channels") != mp.CHANNELS
             or meta.get("frame_samples") != mp.FRAME_SAMPLES
         ):
-            raise ConnectionError(f"mrt2 sidecar: geometry mismatch: {meta}")
+            raise ConnectionError(f"mrt sidecar: geometry mismatch: {meta}")
         self.meta = meta
 
         self._sock.settimeout(None)
         self._reader = threading.Thread(
-            target=self._read_loop, name="mrt2-sidecar-reader", daemon=True,
+            target=self._read_loop, name="mrt-sidecar-reader", daemon=True,
         )
         self._reader.start()
         self._heartbeat = threading.Thread(
-            target=self._heartbeat_loop, name="mrt2-sidecar-heartbeat",
+            target=self._heartbeat_loop, name="mrt-sidecar-heartbeat",
             daemon=True,
         )
         self._heartbeat.start()
@@ -217,7 +217,7 @@ class SidecarClient:
             return
         self.lost_reason = reason
         self.lost = True
-        logger.error("mrt2_sidecar_lost {}", reason)
+        logger.error("mrt_sidecar_lost {}", reason)
 
     # ---- reader thread ----------------------------------------------------
 
@@ -241,7 +241,7 @@ class SidecarClient:
                         with self._audio_lock:
                             self.credit_dropped += dropped
                         logger.error(
-                            "mrt2_sidecar_err message={} dropped_credit={}",
+                            "mrt_sidecar_err message={} dropped_credit={}",
                             msg.get("message"), dropped,
                         )
                     # pong and anything else: last_rx_ts update is enough.
@@ -301,14 +301,14 @@ class SidecarClient:
             pass
 
 
-class MRT2Backend:
+class MRTBackend:
     """Magenta RT 2 generation behind the GeneratorBackend seam.
 
     Append-only, sidecar-hosted, rolling-window song shape. See module
     docstring; the seam-contract notes live on each method.
     """
 
-    name = "mrt2"
+    name = "mrt"
 
     def __init__(self, *, config, state, midi_knobs, client: SidecarClient | None = None):
         self.config = config
@@ -328,7 +328,7 @@ class MRT2Backend:
             try:
                 host, port = sidecar_address()
             except ValueError as exc:
-                raise RuntimeError(f"mrt2 sidecar address invalid: {exc}") from None
+                raise RuntimeError(f"mrt sidecar address invalid: {exc}") from None
             try:
                 client = SidecarClient(host, port)
             except (ConnectionError, OSError, ValueError) as exc:
@@ -336,12 +336,12 @@ class MRT2Backend:
                 # client asked for a generator this deployment isn't
                 # running).
                 raise RuntimeError(
-                    f"mrt2 sidecar unreachable at {host}:{port} "
-                    f"(start scripts/mrt2_sidecar.py in the MRT2 venv, "
-                    f"or set DEMON_MRT2_SIDECAR): {exc}"
+                    f"mrt sidecar unreachable at {host}:{port} "
+                    f"(start scripts/mrt_sidecar.py in the Magenta RT venv, "
+                    f"or set DEMON_MRT_SIDECAR): {exc}"
                 ) from exc
         self.client = client
-        logger.info("mrt2_sidecar_connected meta={}", client.meta)
+        logger.info("mrt_sidecar_connected meta={}", client.meta)
 
         # The TCP link is a real acquired resource: from here on, any
         # failure before __init__ returns (e.g. the initial prompt seed
@@ -412,11 +412,11 @@ class MRT2Backend:
         # The runner's adaptive lead positions diffusion re-renders;
         # append-only emission ignores the position hint, so the
         # runner defaults are fine. The lead that matters here is the
-        # mrt2_lead knob (credit pacing).
+        # mrt_lead knob (credit pacing).
         return LeadProfile()
 
     def knob_specs(self, lora_ids=()) -> list:
-        return mrt2_knob_specs()
+        return mrt_knob_specs()
 
     # ---- LoRA facade: no LoRA surface on this family ------------------------
     # Capabilities.lora is False, so the session rejects the wire commands
@@ -530,7 +530,7 @@ class MRT2Backend:
             # session through the runner's error path, which publishes a
             # SessionError("pipeline_error") to the client.
             reason = getattr(client, "lost_reason", None) or "link closed"
-            raise RuntimeError(f"mrt2 sidecar link lost: {reason}")
+            raise RuntimeError(f"mrt sidecar link lost: {reason}")
 
         # Heartbeat + liveness live on the client's own thread.
         self._forward_knobs(knobs)
@@ -542,7 +542,7 @@ class MRT2Backend:
         if pop_dropped is not None:
             self._granted -= pop_dropped()
 
-        lead_s = float(knobs.get("mrt2_lead", 0.75))
+        lead_s = float(knobs.get("mrt_lead", 0.75))
         lead_samples = int(lead_s * mp.SAMPLE_RATE)
         playhead_abs = self._playhead_abs_samples()
 
@@ -552,7 +552,7 @@ class MRT2Backend:
         # frontier one lead ahead of the playhead (a hard seam there).
         if self._abs_written + self._pending_samples < playhead_abs:
             logger.warning(
-                "mrt2_underrun_reanchor behind_s={:.2f}",
+                "mrt_underrun_reanchor behind_s={:.2f}",
                 (playhead_abs - self._abs_written - self._pending_samples)
                 / mp.SAMPLE_RATE,
             )
@@ -563,7 +563,7 @@ class MRT2Backend:
             self.underruns += 1
 
         # Credit pacing: keep (emitted + pending + outstanding)
-        # ``mrt2_lead`` seconds ahead of the unwrapped playhead.
+        # ``mrt_lead`` seconds ahead of the unwrapped playhead.
         outstanding = self._granted - client.frames_received
         covered = (
             self._abs_written
@@ -585,7 +585,7 @@ class MRT2Backend:
             self._pending_samples += arr.shape[0]
 
         self._echo = {k: knobs.get(k) for k in _SIDECAR_KNOBS}
-        self._echo["mrt2_lead"] = knobs.get("mrt2_lead")
+        self._echo["mrt_lead"] = knobs.get("mrt_lead")
         self.last_tick_ms = (time.perf_counter() - t0) * 1000
 
         if self._pending_samples == 0:
@@ -674,12 +674,12 @@ class MRT2Backend:
 
 
 # ---------------------------------------------------------------------------
-# Session creation (families.MRT2.create_session)
+# Session creation (families.MRT.create_session)
 # ---------------------------------------------------------------------------
 
 
-def create_mrt2_session(cls, *, audio, config, checkpoint, session_id, **_unused):
-    """Build a StreamingSession for the MRT2 family.
+def create_mrt_session(cls, *, audio, config, checkpoint, session_id, **_unused):
+    """Build a StreamingSession for the MRT family.
 
     The ACE create path (TRT profiles, model load, demucs, conditioning
     encode) doesn't apply: the model lives in the sidecar. What a
@@ -703,7 +703,7 @@ def create_mrt2_session(cls, *, audio, config, checkpoint, session_id, **_unused
 
     if audio is not None and getattr(audio, "waveform", None) is not None:
         logger.info(
-            "mrt2_create_ignoring_source duration_s={:.1f} reason=append_only_family",
+            "mrt_create_ignoring_source duration_s={:.1f} reason=append_only_family",
             audio.waveform.shape[-1] / mp.SAMPLE_RATE,
         )
 
@@ -730,9 +730,9 @@ def create_mrt2_session(cls, *, audio, config, checkpoint, session_id, **_unused
     # body: resources acquired before ``cls(...)`` succeeds register on
     # the stack the moment they exist; ownership transfers via
     # ``pop_all()`` only on success. The sidecar TCP link itself is
-    # acquired inside ``cls(...)`` (MRT2Backend.__init__, via
+    # acquired inside ``cls(...)`` (MRTBackend.__init__, via
     # make_backend); its no-leak guarantee lives in the transactional
-    # constructors (MRT2Backend.__init__ closes a self-acquired client
+    # constructors (MRTBackend.__init__ closes a self-acquired client
     # on failure; StreamingSession.__init__ closes the backend if init
     # fails after make_backend).
     with ExitStack() as cleanup:
@@ -751,7 +751,7 @@ def create_mrt2_session(cls, *, audio, config, checkpoint, session_id, **_unused
             state=state,
             audio_eng=audio_eng,
             canvas=None,  # no positional source: write_audio/swap gated off
-            virtual_knobs=KnobState(mrt2_knob_specs()),
+            virtual_knobs=KnobState(mrt_knob_specs()),
             engine_obj=None,
             profile_mgr=None,
             cond_negative=None,
@@ -770,7 +770,7 @@ def create_mrt2_session(cls, *, audio, config, checkpoint, session_id, **_unused
             crop_seconds=0.0,
             use_sde=False,
             use_lora=False,
-            k1_name="mrt2_temperature",
+            k1_name="mrt_temperature",
         )
         cleanup.pop_all()
         return streaming
