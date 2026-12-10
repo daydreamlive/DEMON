@@ -367,14 +367,19 @@ def _make_sa3(ss):
 
 def _make_mrt(ss):
     # The model lives in an out-of-process sidecar (JAX has no CUDA on
-    # native Windows); the backend is a TCP client that connects here,
-    # at session create. Nothing to read from backend_init.
+    # native Windows). The create path opened the link first (its meta
+    # picks the knob bank and whether the upload is a track) and hands
+    # the open client, the track and the bank over in backend_init.
     from acestep.streaming.mrt.backend import MRTBackend
 
+    init = getattr(ss, "backend_init", None) or {}
     return MRTBackend(
         config=ss.config,
         state=ss.state,
         midi_knobs=ss.virtual_knobs,
+        client=init["client"],
+        source=init.get("source"),
+        knob_specs=init.get("knob_specs"),
     )
 
 
@@ -725,17 +730,19 @@ MRT = FamilySpec(
     display_name="Magenta RealTime",
     make_backend=_make_mrt,
     knob_universe=_mrt_knob_universe,
-    # The sidecar picks the model variant (mrt2_small / mrt2_base) at ITS
-    # launch; the alias only selects the family. It cannot be the bare
-    # family name: an alias must not be mistakable for one.
+    # The sidecar's model picks MRT2 (mrt2_small / mrt2_base: text to
+    # music) or MRT3 (mrt3_base: an accompanist over the session's track)
+    # at ITS launch; the alias only selects the family. It cannot be the
+    # bare family name: an alias must not be mistakable for one.
     checkpoint_aliases={"mrt-sidecar": "mrt"},
     create_session=_create_mrt_session,
     warmup_policy="none",
     preflight=mrt_preflight,
     # MusicCoCa takes free-form style tags, the same shape ACE prompts use.
     prompt_policy="acestep",
-    # Natively text-only (uploads are ignored); the session is the
-    # backend's 60 s rolling window (mrt.backend.WINDOW_S).
+    # A text-only session is the backend's 60 s rolling window
+    # (mrt.backend.WINDOW_S). An MRT2 model ignores uploads; an MRT3
+    # model takes the upload as its track (mrt.backend.create_mrt_session).
     text_only=TextOnlySpec(default_duration_s=60.0, max_duration_s=60.0),
     shutdown=_shutdown_mrt,
 )

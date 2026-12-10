@@ -133,7 +133,7 @@ def make_backend():
     backend = MRTBackend(
         config=None,
         state=_State(),
-        midi_knobs=KnobState(mrt_knob_specs()),
+        midi_knobs=KnobState(mrt_knob_specs(client.meta["model"])),
         client=client,
     )
     return backend, client
@@ -445,12 +445,14 @@ def test_malformed_sidecar_address_is_named_not_raised_bare(monkeypatch, raw):
     from acestep.streaming.families import get_family
     from acestep.streaming.preflight import PreflightRequest
 
+    from acestep.streaming.mrt.backend import connect_sidecar
+
     monkeypatch.setenv("DEMON_MRT_SIDECAR", raw)
     res = get_family("mrt").preflight(PreflightRequest(model_id="mrt"))
     assert not res.ok and res.title == "MRT sidecar address invalid"
     assert "DEMON_MRT_SIDECAR" in res.lines[0] and "host:port" in res.lines[0]
     with pytest.raises(RuntimeError, match="DEMON_MRT_SIDECAR.*host:port"):
-        MRTBackend(config=None, state=_State(), midi_knobs=KnobState(mrt_knob_specs()))
+        connect_sidecar()
 
 
 def test_sidecar_address_parses_host_and_port():
@@ -712,3 +714,494 @@ def test_frontier_reanchors_ahead_of_the_playhead_after_an_underrun():
     assert chunk.start_sample == 5 * mp.SAMPLE_RATE + lead
     assert chunk.pcm.shape[0] == 2 * mp.FRAME_SAMPLES  # no stale head
     assert backend.underruns == 1
+
+
+# ---------------------------------------------------------------------------
+# MRT3: knob bank per model, protocol additions
+# ---------------------------------------------------------------------------
+
+
+def test_knob_bank_follows_the_sidecar_model():
+    mrt2 = {s.name: s for s in mrt_knob_specs("mrt2_small")}
+    mrt3 = {s.name: s for s in mrt_knob_specs("mrt3_base")}
+    universe = {s.name for s in mrt_knob_specs()}
+    assert set(mrt2) == {
+        "mrt_temperature", "mrt_top_k", "mrt_cfg_musiccoca",
+        "mrt_cfg_notes", "mrt_cfg_drums", "mrt_lead",
+    }
+    assert set(mrt3) == {
+        "mrt_temperature", "mrt_top_k", "mrt_cfg_musiccoca",
+        "mrt_cfg_audio", "mrt_cfg_role", "mrt_role", "mrt_input_level",
+        "mrt_lead",
+    }
+    assert universe == set(mrt2) | set(mrt3)
+    # Upstream's recommended MRT3 settings and token ranges.
+    assert mrt3["mrt_temperature"].default == 1.0
+    assert mrt3["mrt_top_k"].default == 30
+    c = mrt3["mrt_cfg_musiccoca"]
+    assert (c.default, c.min_val, c.max_val) == (1.4, -1.0, 4.0)
+    c = mrt3["mrt_cfg_audio"]
+    assert (c.default, c.min_val, c.max_val) == (0.6, 0.0, 2.0)
+    c = mrt3["mrt_cfg_role"]
+    assert (c.default, c.min_val, c.max_val) == (3.6, -1.0, 4.0)
+    role = mrt3["mrt_role"]
+    assert role.type == "enum" and role.default == "bass"
+    assert role.options == ("auto",) + mp.MRT3_ROLES
+    lvl = mrt3["mrt_input_level"]
+    assert (lvl.default, lvl.min_val, lvl.max_val) == (1.0, 0.0, 1.0)
+    # The lead means the same under both models.
+    assert mrt2["mrt_lead"] == mrt3["mrt_lead"]
+    assert all(s.group == "mrt" for s in mrt3.values())
+
+
+def test_protocol_audio_in_roundtrip_and_cap():
+    a, b = socket.socketpair()
+    try:
+        pcm = np.arange(3 * mp.FRAME_SAMPLES * mp.CHANNELS, dtype=np.float32)
+        a.sendall(mp.pack_audio_in(41, 3, pcm.tobytes()))
+        kind, payload = mp.recv_msg(b)
+        assert kind == mp.MSG_AUDIO_IN
+        idx, n, raw = mp.unpack_audio(payload)
+        assert (idx, n) == (41, 3)
+        np.testing.assert_array_equal(np.frombuffer(raw, np.float32), pcm)
+    finally:
+        a.close()
+        b.close()
+    full = mp.pack_audio_in(
+        0, mp.MAX_AUDIO_IN_FRAMES,
+        bytes(mp.MAX_AUDIO_IN_FRAMES * mp.FRAME_SAMPLES * mp.CHANNELS * 4),
+    )
+    assert len(full) - 5 <= mp.MAX_PAYLOAD
+    with pytest.raises(ValueError):
+        mp.pack_audio_in(0, mp.MAX_AUDIO_IN_FRAMES + 1, b"")
+
+
+# ---------------------------------------------------------------------------
+# MRT3 a2a with a fake sidecar
+# ---------------------------------------------------------------------------
+
+A = 8  # anticipation frames the fake sidecar reports
+FS = mp.FRAME_SAMPLES
+
+
+class FakeA2AClient(FakeClient):
+    """An identity 'model' with the real a2a wire rules: one output
+    frame per input frame, in order; the first frame of a connection
+    and the first frame after a gap in in_frame_index is a priming
+    frame and yields nothing. Outputs stay in flight until ``step``."""
+
+    def __init__(self):
+        super().__init__()
+        self.meta = {
+            "type": "meta", "model": "mrt3_base", "mode": "a2a",
+            "roles": list(mp.MRT3_ROLES), "anticipation_frames": A,
+            "primed_after_frames": 1,
+        }
+        self.audio_in: list = []   # (in_frame_index, num_frames)
+        self.primed: list = []     # priming frames' PCM
+        self._next_idx = None
+        self._inflight: list = []
+
+    def send_audio_in(self, in_frame_index, pcm):
+        n = pcm.shape[0] // FS
+        self.audio_in.append((in_frame_index, n))
+        frames = [pcm[i * FS:(i + 1) * FS].copy() for i in range(n)]
+        if self._next_idx != in_frame_index:
+            self.primed.append(frames.pop(0))
+        self._next_idx = in_frame_index + n
+        self._inflight.extend(frames)
+
+    def step(self, n=None):
+        n = len(self._inflight) if n is None else n
+        out, self._inflight = self._inflight[:n], self._inflight[n:]
+        if out:
+            self._audio.append(np.concatenate(out))
+            self.frames_received += len(out)
+
+
+def _track(frames: int) -> np.ndarray:
+    """Every frame holds its own index (+1, so frame 0 is not silence):
+    any misplacement shows."""
+    vals = np.repeat(np.arange(1, frames + 1, dtype=np.float32), FS)
+    return np.repeat(vals[:, None], mp.CHANNELS, axis=1)
+
+
+def make_a2a_backend(frames=150, level=0.0):
+    client = FakeA2AClient()
+    specs = mrt_knob_specs("mrt3_base")
+    knobs = KnobState(specs)
+    knobs.update({"mrt_input_level": level})
+    backend = MRTBackend(
+        config=None, state=_State(), midi_knobs=knobs, client=client,
+        source=_track(frames),
+    )
+    return backend, client
+
+
+def _ctx_w(playhead_s, window_s):
+    return TickContext(playhead_s=playhead_s, buffer_duration_s=window_s)
+
+
+def _tick(backend, playhead_s):
+    ctx = _ctx_w(playhead_s, backend.window_samples / mp.SAMPLE_RATE)
+    backend.sync_source(ctx)
+    backend.produce(backend.read_knobs(), ctx, "generate")
+
+
+def _drain_chunks(backend):
+    """Render every pending chunk into {abs output frame: value} (the
+    overlap head is skipped; it re-emits already placed samples)."""
+    out = {}
+    while True:
+        before = backend._abs_written
+        chunk = backend.render_window(0.0)
+        if chunk is None:
+            return out
+        new = backend._abs_written - before
+        body = chunk.pcm[chunk.pcm.shape[0] - new:]
+        for k in range(0, new, FS):
+            out[(before + k) // FS] = float(body[k, 0])
+
+
+def test_a2a_session_shape_and_no_credit():
+    backend, client = make_a2a_backend(frames=150)
+    assert backend.a2a
+    assert backend.geometry().duration_s == pytest.approx(150 * FS / mp.SAMPLE_RATE)
+    assert backend.playable_duration_s() == pytest.approx(6.0)
+    assert {s.name for s in backend.knob_specs()} == {
+        s.name for s in mrt_knob_specs("mrt3_base")
+    }
+    _tick(backend, 0.0)
+    assert not [m for m in client.sent if m["type"] == "credit"]
+    # Lead 0.75 s = 19 frames (ceil 18.75), plus one priming frame.
+    assert client.audio_in == [(0, 20)]
+    assert backend.in_frames_sent == 19
+
+
+def test_a2a_input_frames_sent_equal_received_plus_outstanding():
+    backend, client = make_a2a_backend()
+    _tick(backend, 0.0)
+    client.step(7)
+    _tick(backend, 0.0)
+    assert backend.in_frames_sent == backend._out_rx + backend.outstanding_frames
+    assert backend.outstanding_frames == 12
+    # Still within the lead: nothing more is sent while 12 are in flight.
+    assert len(client.audio_in) == 1
+    client.step()
+    _tick(backend, 0.5)  # the playhead moved: top up
+    assert backend.in_frames_sent == backend._out_rx + backend.outstanding_frames
+    assert backend.in_frames_sent == -(-(int(0.5 * mp.SAMPLE_RATE) + int(0.75 * mp.SAMPLE_RATE)) // FS)
+    # Continuous run: the top-up carries the next index, no new priming.
+    (i0, n0), (i1, n1) = client.audio_in
+    assert i1 == i0 + n0 and len(client.primed) == 1
+
+
+def test_a2a_output_lands_at_input_position_plus_anticipation():
+    W = 150
+    backend, client = make_a2a_backend(frames=W, level=0.0)
+    placed = {}
+    for t in range(0, 60):
+        _tick(backend, t * 0.04)
+        client.step()
+        _tick(backend, t * 0.04)
+        placed.update(_drain_chunks(backend))
+    assert len(placed) > 60
+    for f, val in placed.items():
+        # Output frame F is the model's answer to track frame F - A.
+        assert val == ((f - A) % W) + 1, (f, val)
+    # The priming frame is the track frame just before the first input.
+    assert float(client.primed[0][0, 0]) == ((0 - A - 1) % W) + 1
+
+
+def test_a2a_wraps_the_track_and_never_spans_the_seam():
+    W = 100  # 4 s
+    backend, client = make_a2a_backend(frames=W, level=0.0)
+    starts = []
+    t = 0.0
+    while backend._abs_written < 2 * W * FS + 10 * FS:
+        _tick(backend, t % (W * FS / mp.SAMPLE_RATE))
+        client.step()
+        _tick(backend, t % (W * FS / mp.SAMPLE_RATE))
+        while True:
+            before = backend._abs_written
+            chunk = backend.render_window(0.0)
+            if chunk is None:
+                break
+            new = backend._abs_written - before
+            starts.append((chunk.start_sample, chunk.pcm.shape[0]))
+            assert chunk.start_sample + chunk.pcm.shape[0] <= W * FS
+            body = chunk.pcm[chunk.pcm.shape[0] - new:]
+            for k in range(0, new, FS):
+                f = (before + k) // FS
+                assert float(body[k, 0]) == ((f - A) % W) + 1
+        t += 0.04
+    assert backend.underruns == 0
+    assert any(s == 0 for s, _ in starts[1:])  # it wrapped
+
+
+def test_a2a_mix_level_adds_the_pristine_track():
+    W = 150
+    backend, client = make_a2a_backend(frames=W, level=0.5)
+    _tick(backend, 0.0)
+    client.step()
+    _tick(backend, 0.0)
+    before = backend._abs_written
+    chunk = backend.render_window(0.0)
+    for k in range(0, chunk.pcm.shape[0], FS):
+        f = (before + k) // FS
+        part = ((f - A) % W) + 1
+        track = (f % W) + 1
+        assert chunk.pcm[k, 0] == pytest.approx(part + 0.5 * track)
+    # Level to zero: the part alone on the next chunk.
+    backend.midi_knobs.update({"mrt_input_level": 0.0})
+    _tick(backend, 0.5)
+    client.step()
+    _tick(backend, 0.5)
+    placed = _drain_chunks(backend)
+    assert placed and all(v == ((f - A) % W) + 1 for f, v in placed.items())
+
+
+def test_a2a_reanchor_discards_in_flight_and_reprimes():
+    W = 150
+    backend, client = make_a2a_backend(frames=W, level=0.0)
+    _tick(backend, 0.0)
+    client.step(5)
+    _tick(backend, 0.0)
+    _drain_chunks(backend)
+    assert backend._abs_written == 5 * FS
+    # The listener jumps to 3 s; 14 frames are still in flight for the
+    # old position.
+    _tick(backend, 3.0)
+    assert backend.underruns == 1
+    f0 = -(-(3 * mp.SAMPLE_RATE + int(0.75 * mp.SAMPLE_RATE)) // FS)
+    assert backend._abs_written == f0 * FS
+    # The frontier restarts one lead ahead; the feed resumes from it as
+    # the playhead moves on.
+    _tick(backend, 3.5)
+    # A gap in the wire index tells the sidecar to re-prime.
+    (i0, n0), (i1, n1) = client.audio_in[0], client.audio_in[-1]
+    assert i1 > i0 + n0 and len(client.primed) == 2
+    assert float(client.primed[1][0, 0]) == ((f0 - A - 1) % W) + 1
+    client.step()
+    _tick(backend, 3.5)
+    placed = _drain_chunks(backend)
+    assert placed and min(placed) == f0
+    assert all(v == ((f - A) % W) + 1 for f, v in placed.items())
+    assert backend.in_frames_sent == (
+        backend._out_rx + backend.outstanding_frames + backend._discard_frames
+    )
+
+
+def test_a2a_frames_dropped_by_the_sidecar_reanchor_at_the_frontier():
+    W = 150
+    backend, client = make_a2a_backend(frames=W, level=0.0)
+    _tick(backend, 0.0)
+    client.step(4)
+    client._inflight = client._inflight[3:]  # the sidecar lost 3 steps
+    client.credit_dropped = 3
+    _tick(backend, 0.0)
+    assert backend.underruns == 0
+    client.step()
+    _tick(backend, 0.0)
+    placed = _drain_chunks(backend)
+    assert all(v == ((f - A) % W) + 1 for f, v in placed.items())
+    assert len(client.primed) == 2
+
+
+def test_a2a_forwards_mrt3_knobs_and_role_as_a_name():
+    backend, client = make_a2a_backend()
+    _tick(backend, 0.0)
+    first = [m for m in client.sent if m["type"] == "knobs"][0]
+    assert first == {
+        "type": "knobs", "temperature": 1.0, "top_k": 30,
+        "cfg_musiccoca": 1.4, "cfg_audio": 0.6, "cfg_role": 3.6,
+        "role": "bass",
+    }
+    backend.midi_knobs.update({"mrt_role": "drums", "mrt_cfg_notes": 2.0})
+    _tick(backend, 0.0)
+    assert [m for m in client.sent if m["type"] == "knobs"][1] == {
+        "type": "knobs", "role": "drums",
+    }
+    backend.on_fresh_generation(backend.read_knobs())
+    assert backend.state.params["mrt_role"] == "drums"
+
+
+def test_mrt3_model_without_a_track_runs_on_credit():
+    client = FakeA2AClient()
+    backend = MRTBackend(
+        config=None, state=_State(),
+        midi_knobs=KnobState(mrt_knob_specs("mrt3_base")), client=client,
+    )
+    assert not backend.a2a
+    assert backend.geometry().duration_s == WINDOW_S
+    _tick(backend, 0.0)
+    assert [m["frames"] for m in client.sent if m["type"] == "credit"] == [19]
+    assert client.audio_in == []
+
+
+def test_mrt2_path_sends_no_mrt3_knobs_and_no_audio_in():
+    backend, client = make_backend()
+    backend.midi_knobs.update({"mrt_cfg_audio": 1.0, "mrt_role": "drums"})
+    backend.sync_source(_ctx(0.0))
+    backend.produce(backend.read_knobs(), _ctx(0.0), "generate")
+    knobs = [m for m in client.sent if m["type"] == "knobs"][0]
+    assert set(knobs) == {
+        "type", "temperature", "top_k", "cfg_musiccoca", "cfg_notes", "cfg_drums",
+    }
+    assert not backend.a2a
+
+
+def test_a2a_track_must_be_whole_frames_and_needs_an_a2a_sidecar():
+    with pytest.raises(ValueError, match="whole number"):
+        MRTBackend(
+            config=None, state=_State(), midi_knobs=KnobState([]),
+            client=FakeA2AClient(), source=np.zeros((FS + 1, 2), np.float32),
+        )
+    t2m = FakeClient()
+    with pytest.raises(RuntimeError, match="does not take a track"):
+        MRTBackend(
+            config=None, state=_State(), midi_knobs=KnobState([]),
+            client=t2m, source=_track(100),
+        )
+    assert t2m.closed  # the handed-over link is closed on a failed build
+
+
+# ---------------------------------------------------------------------------
+# Upload -> track
+# ---------------------------------------------------------------------------
+
+
+class _Upload:
+    def __init__(self, wf):
+        self.waveform = wf
+
+
+class _Cfg:
+    text_only = False
+
+
+def test_track_from_upload_rules():
+    import torch
+
+    from acestep.streaming.mrt.backend import track_from_upload
+
+    sr = mp.SAMPLE_RATE
+    assert track_from_upload(None, _Cfg()) is None
+    # The page's no-file stub is all zeros.
+    assert track_from_upload(_Upload(torch.zeros(2, 9600)), _Cfg()) is None
+    tcfg = _Cfg()
+    tcfg.text_only = True
+    assert track_from_upload(_Upload(torch.ones(2, 10 * sr)), tcfg) is None
+    with pytest.raises(RuntimeError, match="at least 4 s"):
+        track_from_upload(_Upload(torch.ones(2, 3 * sr)), _Cfg())
+    mono = track_from_upload(_Upload(torch.ones(1, 5 * sr + 77)), _Cfg())
+    assert mono.shape == (5 * sr, 2)  # stereo, cut to whole frames
+    long = track_from_upload(_Upload(torch.ones(2, 250 * sr)), _Cfg())
+    assert long.shape == (240 * sr, 2)
+
+
+# ---------------------------------------------------------------------------
+# a2a over real TCP: create path through the family seam
+# ---------------------------------------------------------------------------
+
+
+class _FakeA2ASidecar(_FakeSidecar):
+    """Real-protocol MRT3 sidecar stand-in: a2a meta, records audio_in
+    headers, answers nothing else."""
+
+    def __init__(self):
+        self.audio_in: list = []
+        super().__init__()
+
+    def _serve(self):
+        try:
+            self.conn, _ = self.srv.accept()
+            while True:
+                kind, payload = mp.recv_msg(self.conn)
+                if kind == mp.MSG_AUDIO_IN:
+                    idx, n, raw = mp.unpack_audio(payload)
+                    assert len(raw) == n * FS * mp.CHANNELS * 4
+                    self.audio_in.append((idx, n))
+                    continue
+                msg = mp.unpack_json(payload)
+                self.received.append(msg)
+                if msg.get("type") == "hello":
+                    self.conn.sendall(mp.pack_json({
+                        "type": "meta", "sample_rate": mp.SAMPLE_RATE,
+                        "channels": mp.CHANNELS,
+                        "frame_samples": mp.FRAME_SAMPLES,
+                        "model": "mrt3_base", "mode": "a2a",
+                        "roles": list(mp.MRT3_ROLES),
+                        "anticipation_frames": A, "primed_after_frames": 1,
+                    }))
+        except (ConnectionError, OSError):
+            pass
+
+
+def test_create_a2a_session_with_a_track(monkeypatch):
+    import torch
+
+    from acestep.streaming.config import SessionConfig
+    from acestep.streaming.families import get_family
+    from acestep.streaming.session import StreamingSession
+
+    side = _FakeA2ASidecar()
+    monkeypatch.setenv("DEMON_MRT_SIDECAR", f"127.0.0.1:{side.port}")
+    sr = mp.SAMPLE_RATE
+    wf = torch.linspace(-0.5, 0.5, 6 * sr + 100).repeat(2, 1)
+    try:
+        cfg = SessionConfig.from_dict({"backend": "mrt", "prompt": "funk"})
+        ss = get_family("mrt").create_session(
+            StreamingSession, audio=_Upload(wf), config=cfg, checkpoint="mrt",
+            session_id="t-mrt3", decoder_backend="eager", vae_backend="eager",
+            offload_text_encoder=False, checkpoint_dir=None,
+            model_extension=None,
+        )
+        try:
+            be = ss.backend
+            assert isinstance(be, MRTBackend) and be.a2a
+            assert be.window_samples == 6 * sr
+            assert be.geometry().duration_s == pytest.approx(6.0)
+            assert ss.state.playback_samples == 6 * sr
+            # The canvas starts as the track alone.
+            np.testing.assert_array_equal(
+                ss.audio_eng.current[:, 0], wf[0, :6 * sr].numpy(),
+            )
+            assert "mrt_role" in ss._knob_specs_by_name
+            assert "mrt_cfg_notes" not in ss._knob_specs_by_name
+            # 30 frames in one call -> two messages (25 + 5), consecutive.
+            be.client.send_audio_in(10, np.zeros((30 * FS, 2), np.float32))
+            deadline = time.monotonic() + 2.0
+            while len(side.audio_in) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert side.audio_in == [(10, 25), (35, 5)]
+        finally:
+            ss.close()
+        assert ss.backend.client.lost
+    finally:
+        side.close()
+
+
+def test_create_closes_the_link_when_the_track_is_refused(monkeypatch):
+    import torch
+
+    from acestep.streaming.config import SessionConfig
+    from acestep.streaming.families import get_family
+    from acestep.streaming.mrt.backend import close_open_clients
+    from acestep.streaming.session import StreamingSession
+
+    side = _FakeA2ASidecar()
+    monkeypatch.setenv("DEMON_MRT_SIDECAR", f"127.0.0.1:{side.port}")
+    try:
+        cfg = SessionConfig.from_dict({"backend": "mrt", "prompt": "funk"})
+        with pytest.raises(RuntimeError, match="at least 4 s"):
+            get_family("mrt").create_session(
+                StreamingSession, audio=_Upload(torch.ones(2, 48000)),
+                config=cfg, checkpoint="mrt", session_id="t-mrt3-short",
+                decoder_backend="eager", vae_backend="eager",
+                offload_text_encoder=False, checkpoint_dir=None,
+                model_extension=None,
+            )
+        assert close_open_clients() == 0
+    finally:
+        side.close()
