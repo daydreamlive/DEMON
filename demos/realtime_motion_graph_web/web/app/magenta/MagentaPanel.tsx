@@ -9,7 +9,7 @@ import { useMagentaSession } from "./useMagentaSession";
 
 // Magenta RT 2 frontend: the hardware-pedal chassis from the
 // ambient-oneknob POC (daydream-ambien-oneknob branch), but instead of
-// one macro knob it lays out every control the mrt2 family actually
+// one macro knob it lays out every control the mrt family actually
 // declares: the knob bank straight from ready.knob_manifest, Tags A/B,
 // and the A↔B blend. Nothing acestep-shaped exists here: no fixtures,
 // no LoRAs, no timbre/structure.
@@ -18,7 +18,7 @@ const DEFAULT_TAGS_A = "warm analog synthwave, steady beat";
 const DEFAULT_TAGS_B = "";
 
 function knobLabel(name: string): string {
-  return name.replace(/^mrt2_/, "").replace(/_/g, " ");
+  return name.replace(/^mrt_/, "").replace(/_/g, " ");
 }
 
 function formatValue(entry: KnobManifestEntry, value: number): string {

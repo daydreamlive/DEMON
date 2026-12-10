@@ -38,7 +38,7 @@ from acestep.streaming.preflight import (
     PreflightResult,
     acestep_preflight,
     live_input_preflight,
-    mrt2_preflight,
+    mrt_preflight,
     minimax_preflight,
     sa3_preflight,
     yue2_preflight,
@@ -365,16 +365,21 @@ def _make_sa3(ss):
     )
 
 
-def _make_mrt2(ss):
+def _make_mrt(ss):
     # The model lives in an out-of-process sidecar (JAX has no CUDA on
-    # native Windows); the backend is a TCP client that connects here,
-    # at session create. Nothing to read from backend_init.
-    from acestep.streaming.mrt2.backend import MRT2Backend
+    # native Windows). The create path opened the link first (its meta
+    # picks the knob bank and whether the upload is a track) and hands
+    # the open client, the track and the bank over in backend_init.
+    from acestep.streaming.mrt.backend import MRTBackend
 
-    return MRT2Backend(
+    init = getattr(ss, "backend_init", None) or {}
+    return MRTBackend(
         config=ss.config,
         state=ss.state,
         midi_knobs=ss.virtual_knobs,
+        client=init["client"],
+        source=init.get("source"),
+        knob_specs=init.get("knob_specs"),
     )
 
 
@@ -560,23 +565,23 @@ def _shutdown_sa3() -> int:
     return evict_sa3_contexts()
 
 
-def _mrt2_knob_universe():
-    from acestep.streaming.mrt2.backend import mrt2_knob_specs
+def _mrt_knob_universe():
+    from acestep.streaming.mrt.backend import mrt_knob_specs
 
-    return mrt2_knob_specs()
+    return mrt_knob_specs()
 
 
-def _shutdown_mrt2() -> int:
+def _shutdown_mrt() -> int:
     """Close any sidecar link a session left open. Returns how many."""
-    from acestep.streaming.mrt2.backend import close_open_clients
+    from acestep.streaming.mrt.backend import close_open_clients
 
     return close_open_clients()
 
 
-def _create_mrt2_session(cls, **kwargs):
-    from acestep.streaming.mrt2.backend import create_mrt2_session
+def _create_mrt_session(cls, **kwargs):
+    from acestep.streaming.mrt.backend import create_mrt_session
 
-    return create_mrt2_session(cls, **kwargs)
+    return create_mrt_session(cls, **kwargs)
 
 
 def _preload_sa3(model_id, **kwargs):
@@ -720,24 +725,26 @@ SA3 = FamilySpec(
 )
 
 
-MRT2 = FamilySpec(
-    name="mrt2",
-    display_name="Magenta RealTime 2",
-    make_backend=_make_mrt2,
-    knob_universe=_mrt2_knob_universe,
-    # The sidecar picks the model variant (mrt2_small / mrt2_base) at ITS
-    # launch; the alias only selects the family. It cannot be the bare
-    # family name: an alias must not be mistakable for one.
-    checkpoint_aliases={"mrt2-sidecar": "mrt2"},
-    create_session=_create_mrt2_session,
+MRT = FamilySpec(
+    name="mrt",
+    display_name="Magenta RealTime",
+    make_backend=_make_mrt,
+    knob_universe=_mrt_knob_universe,
+    # The sidecar's model picks MRT2 (mrt2_small / mrt2_base: text to
+    # music) or MRT3 (mrt3_base: an accompanist over the session's track)
+    # at ITS launch; the alias only selects the family. It cannot be the
+    # bare family name: an alias must not be mistakable for one.
+    checkpoint_aliases={"mrt-sidecar": "mrt"},
+    create_session=_create_mrt_session,
     warmup_policy="none",
-    preflight=mrt2_preflight,
+    preflight=mrt_preflight,
     # MusicCoCa takes free-form style tags, the same shape ACE prompts use.
     prompt_policy="acestep",
-    # Natively text-only (uploads are ignored); the session is the
-    # backend's 60 s rolling window (mrt2.backend.WINDOW_S).
+    # A text-only session is the backend's 60 s rolling window
+    # (mrt.backend.WINDOW_S). An MRT2 model ignores uploads; an MRT3
+    # model takes the upload as its track (mrt.backend.create_mrt_session).
     text_only=TextOnlySpec(default_duration_s=60.0, max_duration_s=60.0),
-    shutdown=_shutdown_mrt2,
+    shutdown=_shutdown_mrt,
 )
 
 
@@ -987,7 +994,7 @@ def _register(*specs: FamilySpec) -> dict:
 
 
 #: ``family name -> FamilySpec``. The source of truth.
-FAMILY_SPECS: dict = _register(ACESTEP, SA3, MRT2, MINIMAX, YUE2, LIVE_INPUT)
+FAMILY_SPECS: dict = _register(ACESTEP, SA3, MRT, MINIMAX, YUE2, LIVE_INPUT)
 
 
 def family_config_fields() -> tuple:

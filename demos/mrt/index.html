@@ -3,29 +3,37 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>DEMON MRT2</title>
+    <title>DEMON MRT</title>
     <link rel="stylesheet" href="./styles.css">
   </head>
   <body>
     <canvas id="scene" aria-hidden="true"></canvas>
     <main class="shell">
-      <section class="panel" aria-label="Magenta RealTime 2 controls">
+      <section class="panel" aria-label="Magenta RealTime controls">
         <header class="panel-header">
           <div class="brand-row">
             <span class="brand">DAYDREAM <span class="brand-divider">/</span> DEMON</span>
           </div>
           <div class="title-row">
             <div>
-              <h1>MRT2</h1>
-              <p>Magenta RealTime 2</p>
+              <h1>MRT</h1>
+              <p>Magenta RealTime</p>
             </div>
-            <span class="title-mark" aria-hidden="true">M/2</span>
+            <span class="title-mark" aria-hidden="true">M/RT</span>
           </div>
           <div id="status" class="status">idle</div>
         </header>
 
         <div class="control-section">
-          <div class="section-heading"><span>01</span> Prompt source</div>
+          <div class="section-heading"><span>01</span> Track</div>
+          <label class="field track-field">
+            <span class="field-heading"><span class="field-label">Track (MRT3 plays over it)</span><span id="track-name" class="readout">none (text only)</span></span>
+            <input id="track" type="file" accept="audio/*">
+          </label>
+        </div>
+
+        <div class="control-section">
+          <div class="section-heading"><span>02</span> Prompt source</div>
           <label class="field">
             <span class="field-label">Prompt A</span>
             <input id="prompt-a" type="text" autocomplete="off">
@@ -42,7 +50,7 @@
         </div>
 
         <div class="control-section parameters">
-          <div class="section-heading"><span>02</span> Parameters</div>
+          <div class="section-heading"><span>03</span> Parameters</div>
           <div id="knobs" class="knobs"></div>
         </div>
 
@@ -52,6 +60,6 @@
         </div>
       </section>
     </main>
-    <script type="module" src="./mrt2.js"></script>
+    <script type="module" src="./mrt.js"></script>
   </body>
 </html>

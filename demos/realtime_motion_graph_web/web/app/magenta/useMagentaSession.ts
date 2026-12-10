@@ -12,14 +12,14 @@ import type {
 import { defaultWsUrl } from "@/engine/podUrl";
 
 // Magenta-only session hook. Deliberately standalone: no app stores, no
-// fixture decode, no LoRA catalog, no prompt transform. The mrt2 family
+// fixture decode, no LoRA catalog, no prompt transform. The mrt family
 // has none of those surfaces, so this is just SDK + the four things a
 // magenta session actually speaks: config, params, set_prompt,
 // set_prompt_blend.
 //
 // The knob bank comes from the session's own `ready.knob_manifest`
 // (backend-owned, session-resolved), NOT the static /api/knobs probe,
-// so the panel renders whatever knobs the mrt2 backend declares, and
+// so the panel renders whatever knobs the mrt backend declares, and
 // future additions (notes/drums conditioning) appear without UI edits.
 
 export type MagentaStatus = "idle" | "connecting" | "ready" | "error";
@@ -29,7 +29,7 @@ export interface MagentaKnob {
   entry: KnobManifestEntry;
 }
 
-// The mrt2 session creator ignores the handshake audio entirely (no
+// The mrt session creator ignores the handshake audio entirely (no
 // positional source; the frontier starts from silence), but the WS
 // adapter still reads one binary frame when no server-side fixture is
 // named. Send the smallest honest stub: 0.2 s of stereo zeros, one
@@ -97,7 +97,7 @@ export function useMagentaSession() {
       try {
         const config: SessionConfig = {
           telemetry_version: 1,
-          backend: "mrt2",
+          backend: "mrt",
           prompt: tagsA,
           prompt_b: tagsB || tagsA,
         };
@@ -132,7 +132,7 @@ export function useMagentaSession() {
         }
 
         // Per-session knob bank from ready.knob_manifest. A server old
-        // enough to omit it can't run mrt2 sessions anyway, so an empty
+        // enough to omit it can't run mrt sessions anyway, so an empty
         // panel here would mean a contract break, so surface it.
         const manifest = remote.knobManifest?.knobs ?? {};
         const list = knobList(manifest);

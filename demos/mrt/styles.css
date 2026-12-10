@@ -87,7 +87,7 @@ h1 { margin: 0; font-size: clamp(36px, 5vw, 46px); font-weight: 650; letter-spac
 .section-heading > span { color: #6798ac; font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .field { display: grid; gap: 7px; min-width: 0; }
 .field-label { color: #aab8c0; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-.field input[type="text"] {
+.field input[type="text"], .knob-select {
   width: 100%;
   min-width: 0;
   height: 40px;
@@ -101,6 +101,8 @@ h1 { margin: 0; font-size: clamp(36px, 5vw, 46px); font-weight: 650; letter-spac
   letter-spacing: .005em;
   transition: border-color .15s, box-shadow .15s;
 }
+.knob-select { height: 32px; padding: 0 8px; }
+.track-field input[type="file"] { color: #aab8c0; font-size: 12px; }
 .field input[type="text"]:hover { border-color: #4a6170; }
 .field input[type="text"]:focus-visible { border-color: #8ebed1; box-shadow: 0 0 0 3px rgb(103 176 208 / 17%); }
 .field-heading, .knob-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
