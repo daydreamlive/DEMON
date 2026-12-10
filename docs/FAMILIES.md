@@ -250,8 +250,14 @@ bank and `meta.mode` (`t2m` / `a2a`) whether the upload is a track.
   first frame of a connection and the first after a gap in `in_frame_index`
   is a priming frame and yields nothing; the backend sends it and leaves a
   gap at every re-anchor so the sidecar re-primes. A re-anchor (underrun or
-  frames the sidecar dropped) discards what is in flight. In-flight frames
-  count toward the underrun test: a frame that lands late is still in phase.
+  frames the sidecar dropped) discards what is in flight.
+- **Health:** stream start anchors the frontier one `mrt_lead` ahead (not
+  counted as an underrun). The written frontier is the audio that has
+  arrived; when it sits behind the playhead for more than 0.25 s of playhead
+  (`A2A_LATE_GRACE_S`), the stream re-anchors and logs
+  `mrt_underrun_reanchor`, so a sidecar below real time is seen. The params
+  echo carries `mrt_frontier_lead_s` (written frontier minus playhead, both
+  modes); negative means the listener hears stale audio.
 - **Boot:** sidecar `python scripts/mrt_sidecar.py --model=mrt3_base` in the
   magenta-rt 3.0.0 venv, server `--checkpoint mrt-sidecar`, page `/mrt/`.
 - **Frontend:** `demos/mrt/` (static plain-canvas page, route `/mrt` on the

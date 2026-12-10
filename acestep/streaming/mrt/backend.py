@@ -224,6 +224,11 @@ MAX_TRACK_S = 240.0
 # Default trained causal offset if the sidecar does not report one.
 DEFAULT_ANTICIPATION_FRAMES = 8
 
+# a2a: how long (seconds of playhead) the written frontier may sit behind
+# the playhead before the stream re-anchors. In-flight frames do not
+# excuse it: a sidecar below real time must be seen.
+A2A_LATE_GRACE_S = 0.25
+
 
 # Re-exported for existing importers; the resolver lives in protocol.py
 # so the boot preflight can use it without importing this module.
@@ -530,6 +535,13 @@ class MRTBackend:
             self._in_index = 0
             self._need_prime = True
             self._input_level = 1.0
+            # First tick anchors the frontier (not an underrun).
+            self._started = False
+            # Unwrapped playhead (samples) at which the written frontier
+            # fell behind it, or None while it is ahead.
+            self._late_since: int | None = None
+            # Written frontier (arrived audio) minus playhead, seconds.
+            self._frontier_lead_s = 0.0
 
             # ---- frontier / rolling-window state (runner thread only) ----
             # Absolute samples handed to the runner (exclusive); the wire
@@ -791,29 +803,39 @@ class MRTBackend:
                 (self._abs_written + self._pending_samples) // fs
             )
 
-        # Underrun: everything emitted, pending AND still in flight lies
-        # behind the listener. In-flight frames count here (unlike the
-        # credit path): placement is positional, so a frame that lands a
-        # little late is still in phase and only misses this lap. That
-        # keeps the wait for the first frame at stream start from
-        # forcing a re-anchor. Restart the frontier on the first whole
-        # frame one lead ahead of the playhead, and the input feed too.
-        covered = (
-            self._abs_written + self._pending_samples
-            + max(0, self.outstanding_frames) * fs
-        )
-        if covered < playhead_abs:
-            logger.warning(
-                "mrt_underrun_reanchor behind_s={:.2f}",
-                (playhead_abs - covered) / mp.SAMPLE_RATE,
-            )
-            self._pending.clear()
-            self._pending_samples = 0
+        written = self._abs_written + self._pending_samples
+        if not self._started:
+            # Stream start is an anchor, not an underrun: the frontier and
+            # the input feed start on the first whole frame one lead
+            # ahead of the playhead. Until then lap 1 is the bare track.
+            self._started = True
             f0 = -(-(playhead_abs + lead_samples) // fs)
             self._abs_written = f0 * fs
-            self._tail = None
-            self.underruns += 1
-            self._anchor_input(f0)
+            self._next_out = f0
+            self._late_since = None
+        elif written < playhead_abs:
+            # The written frontier (what has arrived) is behind the
+            # listener. A short stall is tolerated; behind for longer
+            # than A2A_LATE_GRACE_S of playhead means the sidecar cannot
+            # keep up: drop what is pending, discard what is in flight,
+            # and restart one lead ahead of the playhead.
+            if self._late_since is None:
+                self._late_since = playhead_abs
+            elif playhead_abs - self._late_since > A2A_LATE_GRACE_S * mp.SAMPLE_RATE:
+                logger.warning(
+                    "mrt_underrun_reanchor behind_s={:.2f}",
+                    (playhead_abs - written) / mp.SAMPLE_RATE,
+                )
+                self._pending.clear()
+                self._pending_samples = 0
+                f0 = -(-(playhead_abs + lead_samples) // fs)
+                self._abs_written = f0 * fs
+                self._tail = None
+                self.underruns += 1
+                self._anchor_input(f0)
+                self._late_since = None
+        else:
+            self._late_since = None
 
         # One input frame is one credit: keep the input feed
         # ``mrt_lead`` ahead of the unwrapped playhead.
@@ -851,6 +873,9 @@ class MRTBackend:
             self._produce_a2a(knobs, lead_samples, playhead_abs)
         else:
             self._produce_credit(lead_samples, playhead_abs)
+        self._frontier_lead_s = (
+            self._abs_written + self._pending_samples - playhead_abs
+        ) / mp.SAMPLE_RATE
 
         self._echo = {
             k: knobs.get(k) for k in _SIDECAR_KNOBS if k in self._bank_names
@@ -858,6 +883,9 @@ class MRTBackend:
         self._echo["mrt_lead"] = knobs.get("mrt_lead")
         if "mrt_input_level" in self._bank_names:
             self._echo["mrt_input_level"] = knobs.get("mrt_input_level")
+        # Lead of the arrived audio over the listener (negative = the
+        # listener hears stale audio): the health signal for a sidecar.
+        self._echo["mrt_frontier_lead_s"] = self._frontier_lead_s
         self.last_tick_ms = (time.perf_counter() - t0) * 1000
 
         if self._pending_samples == 0:

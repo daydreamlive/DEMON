@@ -863,7 +863,12 @@ def _drain_chunks(backend):
             out[(before + k) // FS] = float(body[k, 0])
 
 
-def test_a2a_session_shape_and_no_credit():
+LEAD_S = 0.75
+F0 = -(-int(LEAD_S * mp.SAMPLE_RATE) // FS)  # start anchor at playhead 0: frame 19
+T1 = F0 * FS / mp.SAMPLE_RATE                # playhead at which the feed first tops up
+
+
+def test_a2a_session_shape_and_start_anchor():
     backend, client = make_a2a_backend(frames=150)
     assert backend.a2a
     assert backend.geometry().duration_s == pytest.approx(150 * FS / mp.SAMPLE_RATE)
@@ -871,26 +876,35 @@ def test_a2a_session_shape_and_no_credit():
     assert {s.name for s in backend.knob_specs()} == {
         s.name for s in mrt_knob_specs("mrt3_base")
     }
+    # Stream start is an anchor, not an underrun: the frontier and the
+    # feed start one lead ahead; lap 1 up to there is the bare track.
     _tick(backend, 0.0)
+    assert backend.underruns == 0
+    assert backend._abs_written == F0 * FS
+    assert client.audio_in == []
     assert not [m for m in client.sent if m["type"] == "credit"]
-    # Lead 0.75 s = 19 frames (ceil 18.75), plus one priming frame.
-    assert client.audio_in == [(0, 20)]
-    assert backend.in_frames_sent == 19
+    # The playhead moves one lead on: 19 frames plus one priming frame.
+    _tick(backend, T1)
+    assert client.audio_in == [(0, F0 + 1)]
+    assert backend.in_frames_sent == F0
+    assert float(client.primed[0][0, 0]) == ((F0 - A - 1) % 150) + 1
+    assert backend.underruns == 0
 
 
 def test_a2a_input_frames_sent_equal_received_plus_outstanding():
     backend, client = make_a2a_backend()
     _tick(backend, 0.0)
+    _tick(backend, T1)
     client.step(7)
-    _tick(backend, 0.0)
+    _tick(backend, T1)
     assert backend.in_frames_sent == backend._out_rx + backend.outstanding_frames
-    assert backend.outstanding_frames == 12
-    # Still within the lead: nothing more is sent while 12 are in flight.
+    assert backend.outstanding_frames == F0 - 7
     assert len(client.audio_in) == 1
     client.step()
-    _tick(backend, 0.5)  # the playhead moved: top up
+    _tick(backend, T1 + 0.5)  # the playhead moved: top up
     assert backend.in_frames_sent == backend._out_rx + backend.outstanding_frames
-    assert backend.in_frames_sent == -(-(int(0.5 * mp.SAMPLE_RATE) + int(0.75 * mp.SAMPLE_RATE)) // FS)
+    target = int((T1 + 0.5) * mp.SAMPLE_RATE) + int(LEAD_S * mp.SAMPLE_RATE)
+    assert backend.in_frames_sent == -(-target // FS) - F0
     # Continuous run: the top-up carries the next index, no new priming.
     (i0, n0), (i1, n1) = client.audio_in
     assert i1 == i0 + n0 and len(client.primed) == 1
@@ -900,17 +914,16 @@ def test_a2a_output_lands_at_input_position_plus_anticipation():
     W = 150
     backend, client = make_a2a_backend(frames=W, level=0.0)
     placed = {}
-    for t in range(0, 60):
+    for t in range(0, 80):
         _tick(backend, t * 0.04)
         client.step()
         _tick(backend, t * 0.04)
         placed.update(_drain_chunks(backend))
-    assert len(placed) > 60
+    assert len(placed) > 50 and min(placed) == F0
     for f, val in placed.items():
         # Output frame F is the model's answer to track frame F - A.
         assert val == ((f - A) % W) + 1, (f, val)
-    # The priming frame is the track frame just before the first input.
-    assert float(client.primed[0][0, 0]) == ((0 - A - 1) % W) + 1
+    assert backend.underruns == 0
 
 
 def test_a2a_wraps_the_track_and_never_spans_the_seam():
@@ -943,10 +956,12 @@ def test_a2a_mix_level_adds_the_pristine_track():
     W = 150
     backend, client = make_a2a_backend(frames=W, level=0.5)
     _tick(backend, 0.0)
+    _tick(backend, T1)
     client.step()
-    _tick(backend, 0.0)
+    _tick(backend, T1)
     before = backend._abs_written
     chunk = backend.render_window(0.0)
+    assert before == F0 * FS
     for k in range(0, chunk.pcm.shape[0], FS):
         f = (before + k) // FS
         part = ((f - A) % W) + 1
@@ -954,9 +969,9 @@ def test_a2a_mix_level_adds_the_pristine_track():
         assert chunk.pcm[k, 0] == pytest.approx(part + 0.5 * track)
     # Level to zero: the part alone on the next chunk.
     backend.midi_knobs.update({"mrt_input_level": 0.0})
-    _tick(backend, 0.5)
+    _tick(backend, T1 + 0.5)
     client.step()
-    _tick(backend, 0.5)
+    _tick(backend, T1 + 0.5)
     placed = _drain_chunks(backend)
     assert placed and all(v == ((f - A) % W) + 1 for f, v in placed.items())
 
@@ -965,18 +980,20 @@ def test_a2a_reanchor_discards_in_flight_and_reprimes():
     W = 150
     backend, client = make_a2a_backend(frames=W, level=0.0)
     _tick(backend, 0.0)
+    _tick(backend, T1)
     client.step(5)
-    _tick(backend, 0.0)
+    _tick(backend, T1)
     _drain_chunks(backend)
-    assert backend._abs_written == 5 * FS
+    assert backend._abs_written == (F0 + 5) * FS
     # The listener jumps to 3 s; 14 frames are still in flight for the
-    # old position.
+    # old position. Behind, but within the grace: no re-anchor yet.
     _tick(backend, 3.0)
+    assert backend.underruns == 0
+    # Still behind past A2A_LATE_GRACE_S of playhead: re-anchor.
+    _tick(backend, 3.3)
     assert backend.underruns == 1
-    f0 = -(-(3 * mp.SAMPLE_RATE + int(0.75 * mp.SAMPLE_RATE)) // FS)
+    f0 = -(-(int(3.3 * mp.SAMPLE_RATE) + int(LEAD_S * mp.SAMPLE_RATE)) // FS)
     assert backend._abs_written == f0 * FS
-    # The frontier restarts one lead ahead; the feed resumes from it as
-    # the playhead moves on.
     _tick(backend, 3.5)
     # A gap in the wire index tells the sidecar to re-prime.
     (i0, n0), (i1, n1) = client.audio_in[0], client.audio_in[-1]
@@ -996,16 +1013,79 @@ def test_a2a_frames_dropped_by_the_sidecar_reanchor_at_the_frontier():
     W = 150
     backend, client = make_a2a_backend(frames=W, level=0.0)
     _tick(backend, 0.0)
+    _tick(backend, T1)
     client.step(4)
     client._inflight = client._inflight[3:]  # the sidecar lost 3 steps
     client.credit_dropped = 3
-    _tick(backend, 0.0)
+    _tick(backend, T1)
     assert backend.underruns == 0
+    _tick(backend, T1 + 0.2)
     client.step()
-    _tick(backend, 0.0)
+    _tick(backend, T1 + 0.2)
     placed = _drain_chunks(backend)
-    assert all(v == ((f - A) % W) + 1 for f, v in placed.items())
+    assert placed and all(v == ((f - A) % W) + 1 for f, v in placed.items())
     assert len(client.primed) == 2
+
+
+def _run_at_rate(backend, client, rate, seconds, dt=0.02):
+    """Drive the backend like the runner for ``seconds`` of playhead,
+    with the fake sidecar producing ``rate`` x real time. Returns the
+    ``mrt_frontier_lead_s`` echo per tick and, for every re-anchor, the
+    echo of the tick before it."""
+    window_s = backend.window_samples / mp.SAMPLE_RATE
+    acc = 0.0
+    leads, before_reanchor = [], []
+    last = None
+    t = 0.0
+    while t < seconds:
+        prev = backend.underruns
+        _tick(backend, t % window_s)
+        if backend.underruns > prev:
+            before_reanchor.append(last)
+        _drain_chunks(backend)
+        backend.on_fresh_generation(backend.read_knobs())
+        last = backend.state.params["mrt_frontier_lead_s"]
+        leads.append((t, last))
+        acc += rate * dt / mp.FRAME_SECONDS
+        k = int(acc)
+        acc -= k
+        if k:
+            client.step(k)
+        t += dt
+    return leads, before_reanchor
+
+
+def test_a2a_slow_sidecar_is_seen_and_reanchors():
+    """0.8x real time: the written frontier falls behind the listener;
+    the echo goes negative and the stream re-anchors, repeatedly. A
+    slow sidecar must never pass as healthy."""
+    backend, client = make_a2a_backend(frames=150)
+    leads, before = _run_at_rate(backend, client, 0.8, 20.0)
+    assert backend.underruns >= 2
+    assert len(before) == backend.underruns
+    assert all(lead is not None and lead < 0 for lead in before), before
+    assert min(lead for _, lead in leads) < 0
+
+
+def test_a2a_fast_sidecar_never_reanchors_and_holds_the_lead():
+    backend, client = make_a2a_backend(frames=150)
+    leads, _ = _run_at_rate(backend, client, 1.5, 20.0)
+    assert backend.underruns == 0  # the start anchor is not counted
+    assert all(lead >= 0 for t, lead in leads if t >= 1.0)
+    tail = [lead for t, lead in leads if t >= 15.0]
+    assert LEAD_S - 0.15 <= sum(tail) / len(tail) <= LEAD_S + 0.05
+
+
+def test_t2m_echoes_the_frontier_lead():
+    backend, client = make_backend()
+    backend.sync_source(_ctx(0.0))
+    client.feed_frames(10)
+    backend.produce(backend.read_knobs(), _ctx(0.0), "generate")
+    backend.on_fresh_generation(backend.read_knobs())
+    assert backend.state.params["mrt_frontier_lead_s"] == pytest.approx(
+        10 * FS / mp.SAMPLE_RATE, abs=1e-3,
+    )
+
 
 
 def test_a2a_forwards_mrt3_knobs_and_role_as_a_name():
@@ -1205,18 +1285,3 @@ def test_create_closes_the_link_when_the_track_is_refused(monkeypatch):
         assert close_open_clients() == 0
     finally:
         side.close()
-
-
-def test_a2a_stream_start_wait_is_not_an_underrun():
-    """The playhead moves before the first frame lands; frames still in
-    flight cover it (placement is positional), so no re-anchor."""
-    W = 150
-    backend, client = make_a2a_backend(frames=W, level=0.0)
-    _tick(backend, 0.0)
-    _tick(backend, 0.08)  # 2 frames of playhead, nothing landed yet
-    assert backend.underruns == 0
-    client.step()
-    _tick(backend, 0.08)
-    placed = _drain_chunks(backend)
-    assert min(placed) == 0
-    assert all(v == ((f - A) % W) + 1 for f, v in placed.items())
