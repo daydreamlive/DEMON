@@ -37,7 +37,7 @@ field. Control plane:
                          "frame_samples": int, "model": str,
                          "mode"?: "t2m" | "a2a",               # absent = "t2m"
                          "roles"?: [str],                      # a2a: upstream ROLE_NAMES order
-                         "anticipation_frames"?: int,          # a2a: trained causal offset
+                         "anticipation_frames"?: int,          # a2a: see below
                          "primed_after_frames"?: int}          # a2a: see MSG_AUDIO_IN
                         {"type": "pong", "t": float}
                         {"type": "err", "message": str,
@@ -54,7 +54,10 @@ header and PCM layout, carrying the input track the model listens to:
     u64 in_frame_index | u16 num_frames | f32 PCM interleaved
                                           [num_frames * FRAME_SAMPLES * CHANNELS]
 
-At most ``MAX_AUDIO_IN_FRAMES`` frames per message. ``role`` in
+At most ``MAX_AUDIO_IN_FRAMES`` frames per message.
+``meta.anticipation_frames``: the output frame of a step belongs this many
+frames after the PCM frame sent for that step (the step encoder's
+one-frame delay is already taken out). ``role`` in
 ``knobs`` is a name from ``meta.roles`` or ``"auto"`` (role masked).
 
 a2a flow control: one input frame is one credit. The sidecar runs one

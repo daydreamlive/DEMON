@@ -221,8 +221,10 @@ _SIDECAR_KNOBS = {
 MIN_TRACK_S = 4.0
 MAX_TRACK_S = 240.0
 
-# Default trained causal offset if the sidecar does not report one.
-DEFAULT_ANTICIPATION_FRAMES = 8
+# Default meta.anticipation_frames if the sidecar does not report one
+# (PCM terms: the model's 7-frame token offset minus the step encoder's
+# one-frame delay).
+DEFAULT_ANTICIPATION_FRAMES = 6
 
 # a2a: how long (seconds of playhead) the written frontier may sit behind
 # the playhead before the stream re-anchors. In-flight frames do not

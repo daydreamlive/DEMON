@@ -242,8 +242,9 @@ bank and `meta.mode` (`t2m` / `a2a`) whether the upload is a track.
   resets at the wrap. No upload, a text-only session or an all-zero stub: the
   60 s window with input masked (credit path, as MRT2).
 - **Timing:** exact by construction. The track is positional, so output
-  frame F is fed track frame `F - anticipation_frames` (`meta`, 8): the
-  model's trained offset puts the part in phase, no latency compensation.
+  frame F is fed track frame `F - anticipation_frames` (`meta`, 6): the
+  model's offset in token terms (7, measured) minus the step encoder's
+  one-frame delay. It puts the part in phase, no latency compensation.
 - **Wire:** `MSG_AUDIO_IN` (backend -> sidecar, same header as the audio
   downlink, at most 25 frames). One input frame is one credit; one output
   frame per input frame, in order. The step encoder delays one frame, so the

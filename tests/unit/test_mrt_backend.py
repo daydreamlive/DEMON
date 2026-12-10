@@ -605,12 +605,23 @@ def test_sidecar_drops_a_backend_that_goes_silent(monkeypatch):
     monkeypatch.setattr(sc.mp, "PEER_IDLE_DROP_S", 0.3)
     a, b = socket.socketpair()
     try:
-        mrt = SimpleNamespace(_style_model=None)
-        t = threading.Thread(
-            target=sc.serve_one, args=(a, mrt, {}, 2), daemon=True,
+        # A t2m engine stand-in: serve_one(conn, eng) needs only meta()
+        # and conditioning() before the idle drop.
+        eng = SimpleNamespace(
+            a2a=False,
+            meta=lambda: {
+                "type": "meta", "sample_rate": mp.SAMPLE_RATE,
+                "channels": mp.CHANNELS, "frame_samples": mp.FRAME_SAMPLES,
+                "model": "fake", "mode": "t2m",
+            },
+            conditioning=lambda: sc.Conditioning(
+                lambda text: None, lambda emb: emb, dict(sc.T2M_DEFAULTS),
+            ),
         )
+        t = threading.Thread(target=sc.serve_one, args=(a, eng), daemon=True)
         t.start()
         b.sendall(mp.pack_json({"type": "hello"}))
+        b.settimeout(5.0)  # a broken serve_one fails here, never hangs
         kind, payload = mp.recv_msg(b)
         assert mp.unpack_json(payload)["type"] == "meta"
         # Now go silent without closing.
@@ -780,7 +791,7 @@ def test_protocol_audio_in_roundtrip_and_cap():
 # MRT3 a2a with a fake sidecar
 # ---------------------------------------------------------------------------
 
-A = 8  # anticipation frames the fake sidecar reports
+A = 6  # anticipation frames the fake sidecar reports (PCM terms)
 FS = mp.FRAME_SAMPLES
 
 

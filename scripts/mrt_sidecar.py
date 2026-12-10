@@ -169,7 +169,7 @@ class Engine:
             self.stepper = mrt_a2a_jax.A2AStepper(size=model, fused_step=fused_step)
             self.defaults = dict(A2A_DEFAULTS)
             self.roles = list(mrt_a2a_jax.ROLE_NAMES)
-            self.anticipation_frames = mrt_a2a_jax.ANTICIPATION_FRAMES
+            self.anticipation_frames = mrt_a2a_jax.PCM_ANTICIPATION_FRAMES
         else:
             from magenta_rt import MagentaRTJax
 

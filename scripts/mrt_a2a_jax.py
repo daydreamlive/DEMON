@@ -32,7 +32,16 @@ SAMPLE_RATE = 48_000
 FRAME_SAMPLES = 1920
 N_INPUT_CODES = INPUT_SPECTROSTREAM.rvq_truncation_level  # 8
 STYLE_RVQ_LEVELS = 6  # upstream masks style levels 6..11
-ANTICIPATION_FRAMES = 7  # measured (G2): output leads its input by 7 frames on 4 of 5 clips; upstream states 8
+# G2, token terms: the output of a step belongs 7 frames after the frame
+# whose TOKENS that step consumed (measured on precomputed whole-clip tokens,
+# 4 of 5 clips; upstream states 8).
+TOKEN_ANTICIPATION_FRAMES = 7
+# The step encoder returns the tokens of the PREVIOUS PCM frame.
+ENCODER_DELAY_FRAMES = 1
+# PCM terms (what the protocol's meta.anticipation_frames carries): the
+# output of a step belongs this many frames after the PCM frame pushed in
+# that step.
+PCM_ANTICIPATION_FRAMES = TOKEN_ANTICIPATION_FRAMES - ENCODER_DELAY_FRAMES
 DEFAULT_CFG = {"musiccoca": 1.4, "audio": 0.6, "role": 3.6}
 DEFAULT_TEMPERATURE = 1.0
 DEFAULT_TOP_K = 30
@@ -160,9 +169,10 @@ class A2AStepper:
     """One MRT3 a2a stream: one input frame in, one output frame out.
 
     `step(pcm)` returns None for the first frame of a stream (step-encoder
-    priming), then one [1920, 2] float32 frame per call. Output frame k is the
-    model's frame for input frame k-1 plus the trained anticipation: it is
-    the part that belongs ANTICIPATION_FRAMES frames after the input it saw.
+    priming), then one [1920, 2] float32 frame per call. The step that
+    receives PCM frame q consumes the tokens of frame q-1, so its output
+    belongs PCM_ANTICIPATION_FRAMES (= TOKEN_ANTICIPATION_FRAMES -
+    ENCODER_DELAY_FRAMES) frames after the PCM frame pushed in that step.
     """
 
     def __init__(
