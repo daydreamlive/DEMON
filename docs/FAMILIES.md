@@ -169,8 +169,14 @@ the reference for both. `acestep/streaming/mrt/backend.py` is a Tier 1
 `GeneratorBackend` implemented directly (no `ModelAdapter`); generation runs
 in `scripts/mrt_sidecar.py`, because JAX has no CUDA on native Windows.
 
+One family, two models, picked by the sidecar at its launch: Magenta
+RealTime 2 (`mrt2_small`, `mrt2_base`: text to music) and Magenta RealTime 3
+(`mrt3_base`: an accompanist that listens to the session's track). The
+session create path opens the sidecar link first; `meta.model` picks the knob
+bank and `meta.mode` (`t2m` / `a2a`) whether the upload is a track.
+
 - **Boot:** `--checkpoint mrt-sidecar`. The alias only selects the family;
-  the sidecar picks the model variant at its own launch.
+  the sidecar picks the model at its own launch (`--model=mrt3_base` for MRT3).
 - **Prerequisite:** a running sidecar in a Linux/WSL venv with `magenta_rt`,
   JAX (CUDA) and numpy (no torch):
   `python scripts/mrt_sidecar.py --model mrt2_small`. It listens on
@@ -185,8 +191,8 @@ in `scripts/mrt_sidecar.py`, because JAX has no CUDA on native Windows.
   seconds ahead of the playhead; that lead is the knob-to-ear latency.
 - **Shape:** append-only on a 60 s rolling window the player loops;
   `render_window` ignores the position hint and returns the next frontier
-  chunk. Uploaded audio is ignored, so the family is text-only
-  (`text_only` 60 s, no duration field). Capabilities all False; LoRA off.
+  chunk. An MRT2 model ignores uploaded audio (`text_only` 60 s, no
+  duration field). Capabilities all False; LoRA off.
   Because `refines_audio` is False, `PipelineRunner` writes each chunk
   verbatim: no edge crossfades and no wrap-spill re-render (both are for
   refining families).
@@ -210,11 +216,47 @@ in `scripts/mrt_sidecar.py`, because JAX has no CUDA on native Windows.
 - **Knobs:** `mrt_temperature`, `mrt_top_k`, `mrt_cfg_musiccoca`,
   `mrt_cfg_notes`, `mrt_cfg_drums` (forwarded to the sidecar),
   `mrt_lead` (backend-local). `set_prompt` / `set_prompt_blend` go to the
-  sidecar, which embeds tags with MusicCoCa and lerps A/B.
+  sidecar, which embeds tags with MusicCoCa and lerps A/B. The bank follows
+  the model (`mrt_knob_specs(model)`); a name means the same under both, only
+  defaults and bounds differ. An MRT3 bank drops `mrt_cfg_notes` /
+  `mrt_cfg_drums` and adds `mrt_cfg_audio`, `mrt_cfg_role`, `mrt_role` (enum:
+  `auto` or one of the seven roles) and `mrt_input_level` (backend-local).
 - **Speed (RTX 5090):** `mrt2_small` ~1.7x real time, `mrt2_base` ~0.93x
-  (below real time; expect underruns).
+  (below real time; expect underruns). `mrt3_base`: see the G0 numbers in
+  `notes/magenta_rt3/status/A_engine.md` (not yet in this doc).
+
+### MRT3: accompaniment over the track
+
+- **Model:** `mrt3_base`, 2.3B, 25 Hz, one 40 ms stereo frame per step. Per
+  frame it takes the MusicCoCa style tokens, the SpectroStream tokens of the
+  input audio, a role token (`bass`, `drums`, `other` and their four
+  combinations, or masked) and three distilled guidance tokens (style
+  [-1, 4], input audio [0, 2], role [-1, 4]): one forward pass, no negative
+  passes. Upstream's settings are the MRT3 defaults: temperature 1.0, top-k
+  30, guidance 1.4 / 0.6 / 3.6. Trained with an 8-frame (320 ms) causal offset.
+- **Session:** the upload (or fixture) is the track; the window is the track
+  cut to whole 40 ms frames, 4 s to 240 s (longer is cut; a real track under
+  4 s is refused). The canvas starts as the track alone. The frontier runs
+  `mrt_lead` ahead of the playhead and writes `part + mrt_input_level *
+  track` at each position. Each lap is a new take; the model state never
+  resets at the wrap. No upload, a text-only session or an all-zero stub: the
+  60 s window with input masked (credit path, as MRT2).
+- **Timing:** exact by construction. The track is positional, so output
+  frame F is fed track frame `F - anticipation_frames` (`meta`, 8): the
+  model's trained offset puts the part in phase, no latency compensation.
+- **Wire:** `MSG_AUDIO_IN` (backend -> sidecar, same header as the audio
+  downlink, at most 25 frames). One input frame is one credit; one output
+  frame per input frame, in order. The step encoder delays one frame, so the
+  first frame of a connection and the first after a gap in `in_frame_index`
+  is a priming frame and yields nothing; the backend sends it and leaves a
+  gap at every re-anchor so the sidecar re-primes. A re-anchor (underrun or
+  frames the sidecar dropped) discards what is in flight. In-flight frames
+  count toward the underrun test: a frame that lands late is still in phase.
+- **Boot:** sidecar `python scripts/mrt_sidecar.py --model=mrt3_base` in the
+  magenta-rt 3.0.0 venv, server `--checkpoint mrt-sidecar`, page `/mrt/`.
 - **Frontend:** `demos/mrt/` (static plain-canvas page, route `/mrt` on the
-  backend port) and `demos/realtime_motion_graph_web/web/app/magenta` (route
+  backend port: track picker/drop before Start, controls from the knob
+  manifest, enum knobs as a select) and `demos/realtime_motion_graph_web/web/app/magenta` (route
   `/magenta`); both send `backend: "mrt"`.
 
 ## MiniMax-Music3 (`minimax`)

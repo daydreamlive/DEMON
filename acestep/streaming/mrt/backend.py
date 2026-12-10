@@ -791,14 +791,21 @@ class MRTBackend:
                 (self._abs_written + self._pending_samples) // fs
             )
 
-        # Underrun: everything emitted and pending lies behind the
-        # listener. Restart the frontier on the first whole frame one
-        # lead ahead of the playhead, and the input feed with it.
-        if self._abs_written + self._pending_samples < playhead_abs:
+        # Underrun: everything emitted, pending AND still in flight lies
+        # behind the listener. In-flight frames count here (unlike the
+        # credit path): placement is positional, so a frame that lands a
+        # little late is still in phase and only misses this lap. That
+        # keeps the wait for the first frame at stream start from
+        # forcing a re-anchor. Restart the frontier on the first whole
+        # frame one lead ahead of the playhead, and the input feed too.
+        covered = (
+            self._abs_written + self._pending_samples
+            + max(0, self.outstanding_frames) * fs
+        )
+        if covered < playhead_abs:
             logger.warning(
                 "mrt_underrun_reanchor behind_s={:.2f}",
-                (playhead_abs - self._abs_written - self._pending_samples)
-                / mp.SAMPLE_RATE,
+                (playhead_abs - covered) / mp.SAMPLE_RATE,
             )
             self._pending.clear()
             self._pending_samples = 0

@@ -722,36 +722,36 @@ def test_frontier_reanchors_ahead_of_the_playhead_after_an_underrun():
 
 
 def test_knob_bank_follows_the_sidecar_model():
-    mrt2 = {s.name: s for s in mrt_knob_specs("mrt2_small")}
-    mrt3 = {s.name: s for s in mrt_knob_specs("mrt3_base")}
+    m2 = {s.name: s for s in mrt_knob_specs("mrt2_small")}
+    m3 = {s.name: s for s in mrt_knob_specs("mrt3_base")}
     universe = {s.name for s in mrt_knob_specs()}
-    assert set(mrt2) == {
+    assert set(m2) == {
         "mrt_temperature", "mrt_top_k", "mrt_cfg_musiccoca",
         "mrt_cfg_notes", "mrt_cfg_drums", "mrt_lead",
     }
-    assert set(mrt3) == {
+    assert set(m3) == {
         "mrt_temperature", "mrt_top_k", "mrt_cfg_musiccoca",
         "mrt_cfg_audio", "mrt_cfg_role", "mrt_role", "mrt_input_level",
         "mrt_lead",
     }
-    assert universe == set(mrt2) | set(mrt3)
+    assert universe == set(m2) | set(m3)
     # Upstream's recommended MRT3 settings and token ranges.
-    assert mrt3["mrt_temperature"].default == 1.0
-    assert mrt3["mrt_top_k"].default == 30
-    c = mrt3["mrt_cfg_musiccoca"]
+    assert m3["mrt_temperature"].default == 1.0
+    assert m3["mrt_top_k"].default == 30
+    c = m3["mrt_cfg_musiccoca"]
     assert (c.default, c.min_val, c.max_val) == (1.4, -1.0, 4.0)
-    c = mrt3["mrt_cfg_audio"]
+    c = m3["mrt_cfg_audio"]
     assert (c.default, c.min_val, c.max_val) == (0.6, 0.0, 2.0)
-    c = mrt3["mrt_cfg_role"]
+    c = m3["mrt_cfg_role"]
     assert (c.default, c.min_val, c.max_val) == (3.6, -1.0, 4.0)
-    role = mrt3["mrt_role"]
+    role = m3["mrt_role"]
     assert role.type == "enum" and role.default == "bass"
     assert role.options == ("auto",) + mp.MRT3_ROLES
-    lvl = mrt3["mrt_input_level"]
+    lvl = m3["mrt_input_level"]
     assert (lvl.default, lvl.min_val, lvl.max_val) == (1.0, 0.0, 1.0)
     # The lead means the same under both models.
-    assert mrt2["mrt_lead"] == mrt3["mrt_lead"]
-    assert all(s.group == "mrt" for s in mrt3.values())
+    assert m2["mrt_lead"] == m3["mrt_lead"]
+    assert all(s.group == "mrt" for s in m3.values())
 
 
 def test_protocol_audio_in_roundtrip_and_cap():
@@ -1039,7 +1039,7 @@ def test_mrt3_model_without_a_track_runs_on_credit():
     assert client.audio_in == []
 
 
-def test_mrt2_path_sends_no_mrt3_knobs_and_no_audio_in():
+def test_t2m_model_sends_no_mrt3_knobs_and_no_audio_in():
     backend, client = make_backend()
     backend.midi_knobs.update({"mrt_cfg_audio": 1.0, "mrt_role": "drums"})
     backend.sync_source(_ctx(0.0))
@@ -1205,3 +1205,18 @@ def test_create_closes_the_link_when_the_track_is_refused(monkeypatch):
         assert close_open_clients() == 0
     finally:
         side.close()
+
+
+def test_a2a_stream_start_wait_is_not_an_underrun():
+    """The playhead moves before the first frame lands; frames still in
+    flight cover it (placement is positional), so no re-anchor."""
+    W = 150
+    backend, client = make_a2a_backend(frames=W, level=0.0)
+    _tick(backend, 0.0)
+    _tick(backend, 0.08)  # 2 frames of playhead, nothing landed yet
+    assert backend.underruns == 0
+    client.step()
+    _tick(backend, 0.08)
+    placed = _drain_chunks(backend)
+    assert min(placed) == 0
+    assert all(v == ((f - A) % W) + 1 for f, v in placed.items())

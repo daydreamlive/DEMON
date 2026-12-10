@@ -2,7 +2,9 @@ import { AudioPlayer, RemoteBackend, SLICE_FLAG_DELTA } from "/sdk/demon-client.
 
 // state
 const SAMPLE_RATE = 48000;
-const STUB_FRAMES = 9600; // the mrt create path ignores the handshake audio
+// No track: a short all-zero stub. The server treats it as "no track" (an MRT2 model
+// ignores any upload; an MRT3 model then free-runs from prompt and role).
+const STUB_FRAMES = 9600;
 const STUB_CHANNELS = 2;
 const PARAMS_TICK_MS = 100;
 const BAR_COUNT = 64;
@@ -24,6 +26,8 @@ const els = {
   blendValue: document.querySelector("#blend-value"),
   knobs: document.querySelector("#knobs"),
   start: document.querySelector("#start"),
+  track: document.querySelector("#track"),
+  trackName: document.querySelector("#track-name"),
   send: document.querySelector("#send"),
 };
 els.promptA.value = DEFAULT_PROMPT_A;
@@ -88,13 +92,42 @@ function sendParams() {
   state.remote.sendParams(state.values, state.player.positionSec);
 }
 
+// Decode the chosen track at the session rate, interleaved, at most stereo.
+async function decodeFile(file) {
+  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  try {
+    const audio = await ctx.decodeAudioData(await file.arrayBuffer());
+    const channels = Math.min(2, audio.numberOfChannels);
+    const n = audio.length;
+    const interleaved = new Float32Array(n * channels);
+    for (let c = 0; c < channels; c++) {
+      const data = audio.getChannelData(c);
+      for (let i = 0; i < n; i++) interleaved[i * channels + c] = data[i];
+    }
+    return { interleaved, channels };
+  } finally {
+    await ctx.close();
+  }
+}
+
+// What Start uploads: the dropped/picked track, else the silent stub.
+async function sessionUpload() {
+  const file = els.track.files?.[0];
+  if (!file) return { interleaved: new Float32Array(STUB_FRAMES * STUB_CHANNELS), channels: STUB_CHANNELS };
+  const decoded = await decodeFile(file);
+  if (decoded.interleaved.length === 0) throw new Error("That file holds no audio.");
+  return decoded;
+}
+
 // disconnect() bumps state.gen, so a connect() still awaiting drops what it built.
 async function connect() {
   const gen = state.gen;
   const [prompt, promptB] = promptPair();
   const config = { telemetry_version: 1, backend: "mrt", prompt, prompt_b: promptB };
+  const upload = await sessionUpload();
+  if (gen !== state.gen) return;
   const remote = new RemoteBackend(
-    wsUrl(), new Float32Array(STUB_FRAMES * STUB_CHANNELS), STUB_CHANNELS, config,
+    wsUrl(), upload.interleaved, upload.channels, config,
     { sliceWorkerUrl: "/sdk/sliceDecoder.worker.js" },
   );
   state.remote = remote;
@@ -112,7 +145,7 @@ async function connect() {
 
   const manifest = remote.knobManifest?.knobs ?? {};
   state.knobs = Object.entries(manifest)
-    .filter(([name, entry]) => name.startsWith("mrt_") && (entry.type === "float" || entry.type === "int"))
+    .filter(([name, entry]) => name.startsWith("mrt_") && ["float", "int", "enum"].includes(entry.type))
     .map(([name, entry]) => ({ name, entry }));
   state.values = Object.fromEntries(state.knobs.map(({ name, entry }) => [name, entry.default ?? entry.min ?? 0]));
   renderKnobs();
@@ -146,8 +179,38 @@ async function disconnect() {
   setStatus("idle");
 }
 
+// An enum knob (e.g. the MRT3 role) is a plain select over its manifest options.
+function enumControl(name, entry) {
+  const label = document.createElement("label");
+  label.className = "knob-control";
+  const heading = document.createElement("span");
+  heading.className = "knob-heading";
+  const caption = document.createElement("span");
+  caption.className = "knob-label";
+  caption.textContent = name.replace(/^mrt_/, "").replace(/_/g, " ");
+  heading.append(caption);
+  const select = document.createElement("select");
+  select.className = "knob-select";
+  select.dataset.knob = name;
+  for (const option of entry.options ?? []) {
+    const node = document.createElement("option");
+    node.value = String(option);
+    node.textContent = String(option);
+    select.append(node);
+  }
+  select.value = String(state.values[name]);
+  if (entry.description) label.title = entry.description;
+  select.addEventListener("change", () => {
+    state.values = { ...state.values, [name]: select.value };
+    sendParams();
+  });
+  label.append(heading, select);
+  return label;
+}
+
 function renderKnobs() {
   const nodes = state.knobs.map(({ name, entry }) => {
+    if (entry.type === "enum") return enumControl(name, entry);
     const label = document.createElement("label");
     label.className = "knob-control";
     const heading = document.createElement("span");
@@ -271,6 +334,19 @@ els.start.addEventListener("click", async () => {
     setStatus("error");
   }
 });
+els.track.addEventListener("change", () => {
+  const file = els.track.files?.[0];
+  els.trackName.textContent = file ? file.name : "none (text only)";
+});
+const trackField = els.track.closest(".track-field");
+trackField.addEventListener("dragover", (event) => event.preventDefault());
+trackField.addEventListener("drop", (event) => {
+  event.preventDefault();
+  const files = event.dataTransfer?.files;
+  if (!files?.length) return;
+  els.track.files = files;
+  els.track.dispatchEvent(new Event("change"));
+});
 els.send.addEventListener("click", () => {
   const [prompt, promptB] = promptPair();
   state.remote?.sendPrompt(prompt, undefined, undefined, promptB);
@@ -290,6 +366,8 @@ window.__demo = {
       slices: state.slices,
       positionSec: state.player?.positionSec ?? 0,
       rms: state.rms,
+      windowSec: state.windowSec,
+      knobs: state.knobs.map(({ name }) => name),
     };
   },
 };

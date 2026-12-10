@@ -15,7 +15,7 @@
   <a href="LICENSE"><img alt="License: AGPL-3.0-or-later + MIT" src="https://img.shields.io/badge/license-AGPL--3.0--or--later%20%2B%20MIT-blue.svg"></a>
 </p>
 
-DEMON streams music from a generative model while you steer it. One streaming engine, one wire protocol and one client SDK sit in front of interchangeable model families: Stable Audio 3 and ACE-Step v1.5 are featured, Magenta RealTime 2, MiniMax-Music3 and YuE2 are experimental. Changes to a knob are heard within one tick, tens of milliseconds, without stopping the music.
+DEMON streams music from a generative model while you steer it. One streaming engine, one wire protocol and one client SDK sit in front of interchangeable model families: Stable Audio 3 and ACE-Step v1.5 are featured, Magenta RealTime (2 and 3), MiniMax-Music3 and YuE2 are experimental. Changes to a knob are heard within one tick, tens of milliseconds, without stopping the music.
 
 **Hear it first.** The [project page](https://daydreamlive.github.io/DEMON/) has the video captures and audio experiments; the [paper](https://arxiv.org/abs/2605.28657) describes the engine; [daydream.live](https://daydream.live/#preview) runs it without a GPU.
 
@@ -27,7 +27,7 @@ A server boots one family (`--checkpoint <alias>`). Every client speaks the same
 |---|---|---|---|
 | [Stable Audio 3](https://huggingface.co/stabilityai/stable-audio-3-small-music) (small-music, medium) | Featured | Per-frame curves, prompt morphing, audio-to-audio from an uploaded source | `sa3-small`, `sa3-medium`, `sa3-sfx` |
 | [ACE-Step v1.5](https://huggingface.co/ACE-Step/Ace-Step1.5) (turbo 2B, XL turbo 5B) | Featured, the default install | Per-frame curves on every solver knob, prompt A/B morphing, LoRA hot-swap, timbre and structure references, audio in | default; `xl` |
-| Magenta RealTime 2 (`mrt2_small`, `mrt2_base`) | Experimental; JAX sidecar | Prompt A/B blend, sampling and guidance knobs; append-only | `mrt-sidecar` |
+| Magenta RealTime 2 (`mrt2_small`, `mrt2_base`) and 3 (`mrt3_base`) | Experimental; JAX sidecar | Prompt A/B blend, sampling and guidance knobs; append-only. MRT3 plays a bass, drums or other part over your track, in time | `mrt-sidecar` |
 | [MiniMax-Music3](https://huggingface.co/MiniMaxAI/MiniMax-Music3) | Experimental; needs a 32 GB card | Style prompt and lyrics; append-only | `minimax-music3` |
 | [YuE2](https://github.com/multimodal-art-projection/YuE) (3B) | Experimental; non-commercial weights | Style prompt and lyrics compose the song; denoise, step count, x0 target, feedback and seed reshape it live | `yue2-3b` |
 
@@ -87,7 +87,7 @@ uv run python -u -m demos.realtime_motion_graph_web.run
 
 Click **Play**. The first start takes ~15 s while the model and engines load, then audio streams continuously and every control in the drawer is live. The bare launch runs all-TensorRT and needs the engines `demon-setup` built; after `demon-setup --skip-engines`, launch with `-- --accel compile` instead.
 
-**Experimental families** boot with their own alias and serve a page on the backend port. Magenta RealTime 2 needs its sidecar running first (`python scripts/mrt_sidecar.py --model mrt2_small`, in a Linux/WSL venv), MiniMax-Music3 needs the model under `DEMON_MINIMAX_DIR`, YuE2 needs the `DEMON_YUE2_*` environment; all three are spelled out in [docs/FAMILIES.md](docs/FAMILIES.md).
+**Experimental families** boot with their own alias and serve a page on the backend port. Magenta RealTime needs its sidecar running first (`python scripts/mrt_sidecar.py --model=mrt2_small`, or `--model=mrt3_base`, in a Linux/WSL venv), MiniMax-Music3 needs the model under `DEMON_MINIMAX_DIR`, YuE2 needs the `DEMON_YUE2_*` environment; all three are spelled out in [docs/FAMILIES.md](docs/FAMILIES.md).
 
 ```bash
 uv run python -u -m demos.realtime_motion_graph_web.run -- --checkpoint mrt-sidecar     # http://localhost:1318/mrt/
@@ -124,7 +124,7 @@ Please also cite the model of the family you ran. For ACE-Step: Gong et al., *AC
 
 ## Acknowledgments
 
-DEMON does not train or own the models it runs. Each family is its upstream team's work: **ACE-Step v1.5** by the [ACE-Step team](https://github.com/ace-step/ACE-Step) (MIT), where DEMON began; **Stable Audio 3** by [Stability AI](https://huggingface.co/stabilityai); **Magenta RealTime 2** by Google Magenta; **MiniMax-Music3** by [MiniMax](https://huggingface.co/MiniMaxAI/MiniMax-Music3); **YuE2** by the m-a-p YuE team ([code](https://github.com/multimodal-art-projection/YuE), [weights](https://huggingface.co/m-a-p/YuE2-3B), CC BY-NC 4.0). The ring-buffer streaming pattern follows [StreamDiffusion](https://arxiv.org/abs/2312.12491).
+DEMON does not train or own the models it runs. Each family is its upstream team's work: **ACE-Step v1.5** by the [ACE-Step team](https://github.com/ace-step/ACE-Step) (MIT), where DEMON began; **Stable Audio 3** by [Stability AI](https://huggingface.co/stabilityai); **Magenta RealTime 2 and 3** by Google Magenta; **MiniMax-Music3** by [MiniMax](https://huggingface.co/MiniMaxAI/MiniMax-Music3); **YuE2** by the m-a-p YuE team ([code](https://github.com/multimodal-art-projection/YuE), [weights](https://huggingface.co/m-a-p/YuE2-3B), CC BY-NC 4.0). The ring-buffer streaming pattern follows [StreamDiffusion](https://arxiv.org/abs/2312.12491).
 
 ## Authors and license
 
